@@ -1,0 +1,22 @@
+[package]
+name = "tabrele-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Persistent local control-plane daemon (tabreled) for TabRele."
+
+[[bin]]
+name = "tabreled"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rusqlite.workspace = true
+tabrele-browser-adapters.workspace = true
+tabrele-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

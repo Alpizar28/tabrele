@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/browser-adapters",
+    "crates/daemon",
+    "crates/mcp",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Alpizar28/tabrele"
+rust-version = "1.89"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4.6", features = ["derive"] }
+rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+tabrele-core = { path = "crates/core" }
+tabrele-browser-adapters = { path = "crates/browser-adapters" }

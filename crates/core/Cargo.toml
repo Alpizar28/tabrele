@@ -1,0 +1,14 @@
+[package]
+name = "tabrele-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Core browser orchestration domain logic for TabRele: profile registry, natural-language matching, domain routing, tab quotas, and policy guardrails."
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true

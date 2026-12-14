@@ -1,0 +1,19 @@
+[package]
+name = "tabrele-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "TabRele CLI (tabrele) for browser profile orchestration, routing diagnostics, and daemon management."
+
+[[bin]]
+name = "tabrele"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tabrele-browser-adapters.workspace = true
+tabrele-core.workspace = true
