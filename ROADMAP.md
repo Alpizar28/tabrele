@@ -24,17 +24,17 @@
 - [x] Full `tabrele` CLI (`init`, interactive `setup` with Chrome `Local State` discovery/auto-link, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup).
 - [x] Idempotent `scripts/install.sh`, safe `scripts/uninstall.sh`, reproducible `scripts/demo-synthetic.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
 - [x] Global OpenCode v2.5.1 integration (`✓ tabrele connected`), `systemd --user` live verification, and multi-session concurrency verified against `tabreled`.
-- [ ] Interactive GUI verification with real dual/quad-profile Chrome extension pairing across OpenCode, Codex, Claude Code, and Cursor.
+- [x] Real dual-profile Chrome stress (`108` live ops, `83.3%` reuse, `0` failures) and apples-to-apples real-page benchmarks (`benchmarks/RESULTS.md`).
+- [ ] Interactive GUI verification with all 4 real Chrome profiles paired across OpenCode, Codex, Claude Code, and Cursor.
 
 ## M4 — Security, Stability & Benchmarks (Implemented on `feat/full-implementation`)
 - [x] Per-profile security policies (`allow`, `read-only`, `confirm`, `deny`), URL validation, rate limiting, and redacted rotating logs/audits.
-- [x] Untrusted web-content boundary markers and ADR-0004 anti-bypass isolation.
-- [x] Reproducible Criterion microbenchmarks and live process comparison (`benchmarks/RESULTS.md`).
+- [x] Untrusted web-content boundary markers, ADR-0004 anti-bypass isolation, cancel-safe `PendingOpGuard`, underlying HTTP timeout cancellation test, stale lease pruning, and orphan tab/process detection.
+- [x] Reproducible Criterion microbenchmarks, real-page benchmarks, and animated synthetic terminal demo (`assets/demo.gif`).
 
-## M5 — v0.1.0 Public Release (Next)
-- [ ] Complete live multi-profile Chrome GUI extension validation with user profiles.
-- [ ] Publish `v0.1.0` release binaries with `SHA256SUMS` via `.github/workflows/release.yml`.
-- [ ] Record terminal demos and execute community launch checklist.
+## M5 — v0.1.0 Public Release (Release Candidate `v0.1.0-rc.1` Prepared)
+- [x] Prepared `v0.1.0-rc.1` workspace version, `SHA256SUMS` tarball dry-run verification, one-command `install.sh` / `update.sh`, and automated pre-release workflow.
+- [ ] Complete live quad-profile Chrome GUI extension validation with user profiles and publish `v0.1.0` after sign-off.
 
 ## M6 — Multi-Platform Expansion & Community
 - [ ] Evaluate macOS (`launchd`) and Windows support.

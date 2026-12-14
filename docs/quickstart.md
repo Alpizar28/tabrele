@@ -7,7 +7,7 @@ Get real Chrome profile orchestration running cleanly with OpenCode or Codex wit
 ```bash
 git clone https://github.com/Alpizar28/tabrele.git
 cd tabrele
-./scripts/install.sh --from-source
+./scripts/install.sh --from-source --install-skills
 ```
 
 Make sure `anomalyco/browse v0.4.0` is installed in `~/.local/bin/browse` (see [docs/installation.md](installation.md)).

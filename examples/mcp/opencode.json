@@ -3,8 +3,7 @@
     "servers": {
       "tabrele": {
         "type": "local",
-        "command": ["tabrele-mcp", "--agent-id", "opencode"],
-        "enabled": true
+        "command": ["tabrele-mcp", "--agent-id", "opencode"]
       }
     }
   }

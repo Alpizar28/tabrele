@@ -25,11 +25,11 @@ Global flags available on all subcommands:
 | `tabrele profiles resolve <QUERY_OR_URL>` | Deterministically resolve domain rule or NL query (diacritic-aware, flags ambiguity) |
 | `tabrele pair [ARGS...]` | Run `browse pair` inside TabRele's isolated relay sandbox (`127.0.0.1:19989`) |
 | `tabrele tabs list` | List managed tabs and user-lent tabs |
-| `tabrele tabs cleanup [--all-idle]` | Reap expired or idle non-dirty agent tabs safely |
+| `tabrele tabs cleanup [--all-idle] [--orphans]` | Reap expired or idle non-dirty agent tabs safely (`--orphans` closes un-owned orphan adapter tabs) |
 | `tabrele sessions list` | List tracked agent orchestration sessions |
 | `tabrele sessions stop <SESSION_ID> [--force]` | Stop session and clean up its non-pinned tabs (`--force` closes form-dirty agent tabs) |
 | `tabrele service install [--enable]` | Install `~/.config/systemd/user/tabreled.service` |
 | `tabrele service start \| stop \| restart \| status` | Control `tabreled` via `systemctl --user` |
 | `tabrele logs [--lines N]` | Print recent redacted daemon log lines |
 | `tabrele completions <bash\|zsh\|fish>` | Generate shell completion scripts |
-| `tabrele mcp-configure --agent <opencode\|codex> [--dry-run]` | Opt-in backup-first MCP config registration |
+| `tabrele mcp-configure --agent <opencode\|codex\|claude\|cursor> [--dry-run]` | Opt-in backup-first MCP config registration |
