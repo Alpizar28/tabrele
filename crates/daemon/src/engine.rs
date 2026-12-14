@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tabrele_core::{
-    AcquireOutcome, BrowserAction, BrowserAdapter, ConnectionState, DomainRouter, ManagedTab,
-    OpenTabRequest, ProfileAlias, ProfilePolicy, ProfileRecord, ProfileRegistry,
+    AcquireOutcome, AdapterTab, BrowserAction, BrowserAdapter, ConnectionState, DomainRouter,
+    ManagedTab, OpenTabRequest, ProfileAlias, ProfilePolicy, ProfileRecord, ProfileRegistry,
     ProfileResolutionOutcome, ProfileSpec, TabOwner, TabPool, TabReleConfig, TabReleError,
     TabState, extract_host, fold_diacritics, validate_navigation_url, wrap_untrusted_web_content,
 };
@@ -57,6 +57,9 @@ struct EngineState {
     pool: TabPool,
     store: StateStore,
     limiter: RateLimiter,
+    orphan_adapter_tabs: Vec<AdapterTab>,
+    stale_leases_pruned: u64,
+    missing_sync_ticks: HashMap<String, u8>,
 }
 
 /// Core stateful orchestration engine shared by the UDS IPC server and background supervisors.
@@ -145,6 +148,9 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 pool,
                 store,
                 limiter: RateLimiter::default(),
+                orphan_adapter_tabs: Vec::new(),
+                stale_leases_pruned: 0,
+                missing_sync_ticks: HashMap::new(),
             })),
             logger,
         })
@@ -308,9 +314,70 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
         }
         drop(st);
 
-        // Reconcile user-lent tabs reported by the live adapter so agents can work in lent tabs.
+        // Reconcile live adapter tabs: prune stale ghost leases, detect orphan agent tabs,
+        // and synchronize user-lent tabs.
         if let Ok(live_tabs) = self.adapter.list_tabs().await {
             let mut st = self.state.lock().await;
+            let live_ids: HashSet<String> = live_tabs.iter().map(|lt| lt.tab_id.clone()).collect();
+            let connected_profiles: HashSet<ProfileAlias> = st
+                .registry
+                .list()
+                .into_iter()
+                .filter(|r| !r.revoked && r.connection == ConnectionState::Connected)
+                .map(|r| r.spec.alias.clone())
+                .collect();
+
+            // Require 2 consecutive missing observations on a connected profile before pruning
+            // so a brief WS reconnect window right after daemon restart never drops active leases.
+            let candidates: HashSet<String> = st
+                .pool
+                .list()
+                .into_iter()
+                .filter(|t| {
+                    matches!(t.owner, TabOwner::Agent { .. })
+                        && !t.pending_operation
+                        && connected_profiles.contains(&t.profile)
+                        && !live_ids.contains(&t.id)
+                })
+                .map(|t| t.id.clone())
+                .collect();
+            st.missing_sync_ticks
+                .retain(|id, _| candidates.contains(id));
+
+            let mut stale_ids = Vec::new();
+            for id in candidates {
+                let count = st.missing_sync_ticks.entry(id.clone()).or_insert(0);
+                *count = count.saturating_add(1);
+                if *count >= 2 {
+                    stale_ids.push(id);
+                }
+            }
+
+            for id in stale_ids {
+                st.missing_sync_ticks.remove(&id);
+                st.pool.remove(&id);
+                let _ = st.store.remove_tab_lease(&id);
+                st.stale_leases_pruned = st.stale_leases_pruned.saturating_add(1);
+                let _ = st.store.record_audit(
+                    now,
+                    "tabreled",
+                    None,
+                    "tabs.prune_stale",
+                    None,
+                    Some(&id),
+                    "pruned",
+                    "managed tab no longer present in connected adapter",
+                );
+            }
+
+            let mut orphans = Vec::new();
+            for lt in &live_tabs {
+                if matches!(lt.owner, TabOwner::Agent { .. }) && st.pool.get(&lt.tab_id).is_none() {
+                    orphans.push(lt.clone());
+                }
+            }
+            st.orphan_adapter_tabs = orphans;
+
             let aliases_by_browser: HashMap<String, ProfileAlias> = st
                 .registry
                 .list()
@@ -473,6 +540,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             "profiles_connected": connected,
             "preferred_default": st.registry.preferred_default().map(|a| a.as_str()),
             "agent_tabs_open": st.pool.agent_tab_count(),
+            "orphan_adapter_tabs": st.orphan_adapter_tabs.len(),
             "duplicate_tabs": duplicate_tabs,
             "daemon_rss_kb": read_process_rss_kb(),
             "quotas": st.pool.quotas(),
@@ -488,6 +556,8 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             "adapter": health,
             "daemon_rss_kb": read_process_rss_kb(),
             "duplicate_tabs": duplicates,
+            "orphan_adapter_tabs": st.orphan_adapter_tabs,
+            "stale_leases_pruned": st.stale_leases_pruned,
             "recent_audits": audits,
             "sessions": st.store.list_sessions().unwrap_or_default(),
         }))
@@ -958,6 +1028,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             let outcome =
                 st.pool
                     .plan_acquire(agent_id, session_id, &resolved_alias, &target_url, now)?;
+            if let AcquireOutcome::Reused { tab_id } = &outcome
+                && let Some(tab) = st.pool.get_mut(tab_id)
+            {
+                tab.pending_operation = true;
+            }
             (
                 resolved_alias,
                 browser_id,
@@ -970,15 +1045,16 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
 
         match outcome {
             AcquireOutcome::Reused { tab_id } => {
+                let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
                 let navigated =
                     retry_transient(|| self.adapter.navigate(&tab_id, &target_url)).await?;
                 let mut st = self.state.lock().await;
+                st.pool.mark_idle(&tab_id, now, Some(false));
+                guard.disarm();
                 if let Some(tab) = st.pool.get_mut(&tab_id) {
                     tab.url = navigated.url.clone();
                     tab.origin = extract_host(&navigated.url);
                     tab.title = navigated.title.clone();
-                    tab.state = TabState::Idle;
-                    tab.last_used_epoch_secs = now;
                     let snapshot = tab.clone();
                     let _ = st.store.upsert_tab_lease(&snapshot);
                 }
@@ -1077,8 +1153,8 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        let (owner_kind, form_dirty) = {
-            let st = self.state.lock().await;
+        let owner_kind = {
+            let mut st = self.state.lock().await;
             let tab = st
                 .pool
                 .get(tab_id)
@@ -1093,41 +1169,47 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             } else {
                 st.pool.authorize_use(agent_id, session_id, tab_id)?;
             }
-            (tab.owner.clone(), tab.form_dirty)
+            let owner = tab.owner.clone();
+            if close || matches!(owner, TabOwner::UserLent) {
+                if let Some(tab) = st.pool.get_mut(tab_id) {
+                    tab.pending_operation = true;
+                }
+            } else {
+                st.pool.mark_idle(tab_id, now, None);
+                if let Some(tab) = st.pool.get(tab_id).cloned() {
+                    let _ = st.store.upsert_tab_lease(&tab);
+                }
+                return Ok(json!({ "tab_id": tab_id, "status": "released-to-pool" }));
+            }
+            owner
         };
 
+        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
         if matches!(owner_kind, TabOwner::UserLent) {
             self.adapter.release_lent_tab(tab_id).await?;
             let mut st = self.state.lock().await;
             st.pool.remove(tab_id);
+            guard.disarm();
             let _ = st.store.remove_tab_lease(tab_id);
             return Ok(json!({ "tab_id": tab_id, "status": "lent-tab-returned" }));
         }
 
-        if close {
-            self.adapter.close_tab(tab_id).await?;
-            let mut st = self.state.lock().await;
-            st.pool.remove(tab_id);
-            let _ = st.store.remove_tab_lease(tab_id);
-            let _ = st.store.record_audit(
-                now,
-                agent_id,
-                session_id,
-                "tabs.close",
-                None,
-                Some(tab_id),
-                "ok",
-                "closed by owner agent",
-            );
-            Ok(json!({ "tab_id": tab_id, "status": "closed" }))
-        } else {
-            let mut st = self.state.lock().await;
-            st.pool.mark_idle(tab_id, now, Some(form_dirty));
-            if let Some(tab) = st.pool.get(tab_id).cloned() {
-                let _ = st.store.upsert_tab_lease(&tab);
-            }
-            Ok(json!({ "tab_id": tab_id, "status": "released-to-pool" }))
-        }
+        self.adapter.close_tab(tab_id).await?;
+        let mut st = self.state.lock().await;
+        st.pool.remove(tab_id);
+        guard.disarm();
+        let _ = st.store.remove_tab_lease(tab_id);
+        let _ = st.store.record_audit(
+            now,
+            agent_id,
+            session_id,
+            "tabs.close",
+            None,
+            Some(tab_id),
+            "ok",
+            "closed by owner agent",
+        );
+        Ok(json!({ "tab_id": tab_id, "status": "closed" }))
     }
 
     async fn op_tabs_cleanup(
@@ -1140,10 +1222,14 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .get("all_idle")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let close_orphans = params
+            .get("orphans")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
-        let candidates: Vec<String> = {
+        let (candidates, orphan_candidates): (Vec<String>, Vec<String>) = {
             let st = self.state.lock().await;
-            if force_idle_all {
+            let ids = if force_idle_all {
                 st.pool
                     .list()
                     .into_iter()
@@ -1158,7 +1244,17 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                     .collect()
             } else {
                 st.pool.collect_expired_idle_tabs(now)
-            }
+            };
+            let orphans = if close_orphans {
+                st.orphan_adapter_tabs
+                    .iter()
+                    .filter(|t| matches!(t.owner, TabOwner::Agent { .. }))
+                    .map(|t| t.tab_id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (ids, orphans)
         };
 
         let mut closed = Vec::new();
@@ -1170,6 +1266,14 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 closed.push(id);
             }
         }
+        let mut closed_orphans = Vec::new();
+        for oid in orphan_candidates {
+            if self.adapter.close_tab(&oid).await.is_ok() {
+                let mut st = self.state.lock().await;
+                st.orphan_adapter_tabs.retain(|t| t.tab_id != oid);
+                closed_orphans.push(oid);
+            }
+        }
         let mut st = self.state.lock().await;
         let _ = st.store.record_audit(
             now,
@@ -1179,9 +1283,13 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             None,
             None,
             "ok",
-            &format!("closed {} idle tabs", closed.len()),
+            &format!(
+                "closed {} idle tab(s) and {} orphan(s)",
+                closed.len(),
+                closed_orphans.len()
+            ),
         );
-        Ok(json!({ "closed_tabs": closed }))
+        Ok(json!({ "closed_tabs": closed, "closed_orphans": closed_orphans }))
     }
 
     async fn op_tabs_inspect(

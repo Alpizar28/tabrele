@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde_json::json;
 use tabrele_browser_adapters::MockAdapter;
 use tabrele_core::{
-    AdapterProfile, AdapterTab, ConnectionState, DaemonClient, ProfileAlias, ProfilePolicy,
-    ProfileSpec, TabOwner, TabReleConfig,
+    AdapterProfile, AdapterTab, BrowserAdapter, ConnectionState, DaemonClient, ProfileAlias,
+    ProfilePolicy, ProfileSpec, TabOwner, TabReleConfig,
 };
 use tabrele_daemon::{OrchestrationEngine, StateStore, ensure_auth_token, serve_unix};
 use tokio::sync::Notify;
@@ -711,6 +711,44 @@ async fn pending_operation_clears_when_ipc_request_times_out() {
         "tab must not remain stuck as TAB_BUSY after cancellation: {insp:?}"
     );
 
+    adapter.inject_transient_failures(1).await;
+    {
+        let reuse = engine.handle_call(
+            "agent-t",
+            Some("sess-t"),
+            "tabs.open",
+            json!({ "url": "https://app.corp.example.com/reused", "profile": "work" }),
+        );
+        tokio::pin!(reuse);
+        tokio::select! {
+            biased;
+            result = &mut reuse => panic!("reuse finished before the retry delay: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+        let close = engine
+            .handle_call(
+                "agent-t",
+                Some("sess-t"),
+                "tabs.release",
+                json!({ "tab_id": tab_id, "close": true, "force": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(close.to_structured().error_code, "TAB_BUSY");
+        // Dropping the in-flight reuse must release its reservation.
+    }
+    let reused = engine
+        .handle_call(
+            "agent-t",
+            Some("sess-t"),
+            "tabs.open",
+            json!({ "url": "https://app.corp.example.com/recovered", "profile": "work" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reused["tab_id"], tab_id);
+    assert_eq!(reused["reused"], true);
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -870,6 +908,159 @@ async fn form_dirty_resets_on_navigate_and_respects_explicit_force_close() {
         .await
         .unwrap();
     assert_eq!(stopped["closed_tabs"], json!([tab2]));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn stress_four_profiles_100_ops_concurrency_orphans_and_leases() {
+    let tmp = std::env::temp_dir().join(format!("tabrele-stress100-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let adapter = Arc::new(MockAdapter::with_default_synthetic_profiles().await);
+    let mut cfg = four_profile_config();
+    // Allow fast abandoned-lease & high-throughput stress test without hitting 60/min rate limit.
+    cfg.quotas.lease_ttl_secs = 0;
+    cfg.daemon.rate_limit_per_min = 500;
+    let store = StateStore::open(&tmp.join("state.db")).unwrap();
+    let engine =
+        Arc::new(OrchestrationEngine::new(cfg, None, store, Arc::clone(&adapter), None).unwrap());
+    engine.sync_adapter_state().await;
+
+    // Seed an orphan agent tab directly in adapter unknown to TabPool.
+    adapter
+        .seed_tab(AdapterTab {
+            tab_id: "orphan-ext-99".to_string(),
+            browser_id: "chrome-work".to_string(),
+            url: "https://orphan.corp.example.com".to_string(),
+            title: "Orphan Agent Tab".to_string(),
+            owner: TabOwner::Agent {
+                agent_id: "old-agent".to_string(),
+                session_id: None,
+            },
+        })
+        .await;
+    engine.sync_adapter_state().await;
+
+    let diag0 = engine
+        .handle_call("cli", None, "diagnostics", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(diag0["orphan_adapter_tabs"].as_array().unwrap().len(), 1);
+
+    let orphan_clean = engine
+        .handle_call(
+            "cli",
+            None,
+            "tabs.cleanup",
+            json!({ "all_idle": false, "orphans": true }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(orphan_clean["closed_orphans"], json!(["orphan-ext-99"]));
+
+    // 100 concurrent operations across 4 concurrent sessions & 4 profiles (personal always denied).
+    let mut handles = Vec::new();
+    for worker in 0..4usize {
+        let eng = Arc::clone(&engine);
+        handles.push(tokio::spawn(async move {
+            let aid = format!("stress-agent-{worker}");
+            let sid = format!("stress-sess-{worker}");
+            let mut local_reused = 0usize;
+            for step in 0..25usize {
+                if step % 5 == 4 {
+                    let denied = eng
+                        .handle_call(
+                            &aid,
+                            Some(&sid),
+                            "tabs.open",
+                            json!({ "url": "https://private.example.com", "profile": "personal" }),
+                        )
+                        .await
+                        .unwrap_err();
+                    assert_eq!(denied.to_structured().error_code, "PROFILE_DENIED");
+                    continue;
+                }
+                let profile = match (worker + step) % 2 {
+                    0 => "work",
+                    _ => "research",
+                };
+                let url = if profile == "work" {
+                    format!("https://svc{}.corp.example.com", step % 2)
+                } else {
+                    format!("https://doc{}.docs.example.org", step % 2)
+                };
+                let opened = eng
+                    .handle_call(
+                        &aid,
+                        Some(&sid),
+                        "tabs.open",
+                        json!({ "url": url, "profile": profile }),
+                    )
+                    .await
+                    .unwrap();
+                if opened["reused"].as_bool() == Some(true) {
+                    local_reused += 1;
+                }
+                let tid = opened["tab_id"].as_str().unwrap().to_string();
+                let _ = eng
+                    .handle_call(&aid, Some(&sid), "tabs.inspect", json!({ "tab_id": tid }))
+                    .await
+                    .unwrap();
+                let _ = eng
+                    .handle_call(
+                        &aid,
+                        Some(&sid),
+                        "tabs.release",
+                        json!({ "tab_id": tid, "close": false }),
+                    )
+                    .await
+                    .unwrap();
+            }
+            local_reused
+        }));
+    }
+
+    let mut total_reused = 0usize;
+    for h in handles {
+        total_reused += h.await.unwrap();
+    }
+    assert!(
+        total_reused >= 50,
+        "expected strong tab reuse across 100-op stress, got {total_reused}"
+    );
+
+    // Abandoned lease reclamation (`lease_ttl_secs = 0` means leases expire immediately).
+    let reaped = engine.reap_idle_and_abandoned().await;
+    assert!(reaped >= 1, "expected abandoned leases to be reaped");
+
+    // Stale ghost lease pruning: close a live tab directly in adapter behind daemon's back.
+    let ghost = engine
+        .handle_call(
+            "ghost-agent",
+            Some("ghost-sess"),
+            "tabs.open",
+            json!({ "url": "https://ghost.corp.example.com", "profile": "work" }),
+        )
+        .await
+        .unwrap();
+    let ghost_id = ghost["tab_id"].as_str().unwrap().to_string();
+    adapter.close_tab(&ghost_id).await.unwrap();
+    // Stale pruning intentionally debounces across 2 consecutive sync passes to avoid
+    // pruning active tabs during a brief post-restart extension WS reconnect window.
+    engine.sync_adapter_state().await;
+    engine.sync_adapter_state().await;
+
+    let diag1 = engine
+        .handle_call("cli", None, "diagnostics", json!({}))
+        .await
+        .unwrap();
+    assert!(diag1["stale_leases_pruned"].as_u64().unwrap_or(0) >= 1);
+
+    // Personal tab in adapter must NEVER be removed by cleanup or reaper.
+    let live_tabs = adapter.list_tabs().await.unwrap();
+    assert!(live_tabs.iter().any(|t| t.tab_id == "user-personal-1"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

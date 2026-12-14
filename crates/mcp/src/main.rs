@@ -191,9 +191,17 @@ struct HandoffInput {
 struct McpToolResponse {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "response_object_schema")]
     data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "response_object_schema")]
     error: Option<Value>,
+}
+
+// Each daemon operation returns an object with its own fields. Explicit object
+// schemas preserve that shape for MCP clients that reject boolean sub-schemas.
+fn response_object_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "object" })
 }
 
 impl TabReleMcpServer {
