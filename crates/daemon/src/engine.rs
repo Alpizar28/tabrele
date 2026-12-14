@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,17 +69,20 @@ pub struct OrchestrationEngine<A: BrowserAdapter> {
     logger: Option<Arc<RotatingFileWriter>>,
 }
 
-/// Guarantees `pending_operation` is cleared if an async adapter call is cancelled or times out.
-struct PendingOpGuard {
+/// Guarantees `pending_operation` blocks conflicting ops until post-cancellation reconciliation
+/// confirms the adapter/relay has settled if an async adapter call is cancelled or times out.
+struct PendingOpGuard<A: BrowserAdapter + 'static> {
     state: Arc<Mutex<EngineState>>,
+    adapter: Arc<A>,
     tab_id: String,
     disarmed: bool,
 }
 
-impl PendingOpGuard {
-    fn new(state: Arc<Mutex<EngineState>>, tab_id: String) -> Self {
+impl<A: BrowserAdapter + 'static> PendingOpGuard<A> {
+    fn new(state: Arc<Mutex<EngineState>>, adapter: Arc<A>, tab_id: String) -> Self {
         Self {
             state,
+            adapter,
             tab_id,
             disarmed: false,
         }
@@ -90,25 +93,38 @@ impl PendingOpGuard {
     }
 }
 
-impl Drop for PendingOpGuard {
+impl<A: BrowserAdapter + 'static> Drop for PendingOpGuard<A> {
     fn drop(&mut self) {
         if self.disarmed {
             return;
         }
-        if let Ok(mut st) = self.state.try_lock() {
-            st.pool.mark_idle(&self.tab_id, now_epoch_secs(), None);
-        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let state = Arc::clone(&self.state);
+            let adapter = Arc::clone(&self.adapter);
             let tab_id = self.tab_id.clone();
+            // Keep pending_operation = true until adapter reconciliation confirms settlement.
             handle.spawn(async move {
+                let live_tabs = tokio::time::timeout(Duration::from_secs(2), adapter.list_tabs())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
                 let mut st = state.lock().await;
-                st.pool.mark_idle(&tab_id, now_epoch_secs(), None);
+                if let Some(tabs) = live_tabs
+                    && !tabs.iter().any(|t| t.tab_id == tab_id)
+                {
+                    st.pool.remove(&tab_id);
+                    let _ = st.store.remove_tab_lease(&tab_id);
+                } else {
+                    st.pool.mark_idle(&tab_id, now_epoch_secs(), None);
+                }
             });
+        } else if let Ok(mut st) = self.state.try_lock() {
+            st.pool.mark_idle(&self.tab_id, now_epoch_secs(), None);
         }
     }
 }
 
-impl<A: BrowserAdapter> OrchestrationEngine<A> {
+impl<A: BrowserAdapter + 'static> OrchestrationEngine<A> {
     pub fn new(
         config: TabReleConfig,
         config_path: Option<PathBuf>,
@@ -977,7 +993,25 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let (selected_alias, browser_id, policy, group_label, outcome, open_in_bg) = {
+        let include_inspect = params
+            .get("inspect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_items = params
+            .get("max_items")
+            .and_then(Value::as_u64)
+            .unwrap_or(60)
+            .min(200) as usize;
+
+        let (
+            selected_alias,
+            browser_id,
+            policy,
+            group_label,
+            outcome,
+            open_in_bg,
+            max_response_bytes,
+        ) = {
             let mut st = self.state.lock().await;
 
             // Resolve profile deterministically without silent cross-profile fallback!
@@ -1025,6 +1059,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 .unwrap_or_else(|| rec.spec.alias.to_string());
             let group_label = st.pool.group_label_for(agent_id, session_id);
             let open_in_bg = st.pool.quotas().open_in_background;
+            let max_bytes = st.config.daemon.max_response_bytes;
             let outcome =
                 st.pool
                     .plan_acquire(agent_id, session_id, &resolved_alias, &target_url, now)?;
@@ -1040,14 +1075,24 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 group_label,
                 outcome,
                 open_in_bg,
+                max_bytes,
             )
         };
 
         match outcome {
             AcquireOutcome::Reused { tab_id } => {
-                let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
+                let mut guard = PendingOpGuard::new(
+                    Arc::clone(&self.state),
+                    Arc::clone(&self.adapter),
+                    tab_id.clone(),
+                );
                 let navigated =
                     retry_transient(|| self.adapter.navigate(&tab_id, &target_url)).await?;
+                let snap = if include_inspect {
+                    Some(retry_transient(|| self.adapter.snapshot(&tab_id, max_items)).await?)
+                } else {
+                    None
+                };
                 let mut st = self.state.lock().await;
                 st.pool.mark_idle(&tab_id, now, Some(false));
                 guard.disarm();
@@ -1068,12 +1113,20 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                     "reused",
                     &target_url,
                 );
-                Ok(json!({
+                let mut out = json!({
                     "tab_id": tab_id,
                     "profile": selected_alias,
                     "url": target_url,
                     "reused": true,
-                }))
+                });
+                if let Some(s) = snap {
+                    let (safe_outline, truncated) =
+                        wrap_untrusted_web_content(&s.outline, max_response_bytes);
+                    out["title"] = json!(s.title);
+                    out["truncated"] = json!(truncated);
+                    out["outline"] = json!(safe_outline);
+                }
+                Ok(out)
             }
             AcquireOutcome::OpenNew { evicted_tab_ids } => {
                 for victim in &evicted_tab_ids {
@@ -1093,45 +1146,67 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 })
                 .await?;
 
-                let mut st = self.state.lock().await;
-                let lease_ttl = st.pool.quotas().lease_ttl_secs;
-                let managed = ManagedTab {
-                    id: opened.tab_id.clone(),
-                    profile: selected_alias.clone(),
-                    url: opened.url.clone(),
-                    origin: extract_host(&opened.url),
-                    title: opened.title.clone(),
-                    owner: TabOwner::Agent {
-                        agent_id: agent_id.to_string(),
-                        session_id: session_id.map(str::to_string),
-                    },
-                    state: TabState::Idle,
-                    pinned_keep_open: false,
-                    form_dirty: false,
-                    pending_operation: false,
-                    group_label,
-                    lease_expires_epoch_secs: Some(now.saturating_add(lease_ttl)),
-                    last_used_epoch_secs: now,
+                let managed = {
+                    let mut st = self.state.lock().await;
+                    let lease_ttl = st.pool.quotas().lease_ttl_secs;
+                    let managed = ManagedTab {
+                        id: opened.tab_id.clone(),
+                        profile: selected_alias.clone(),
+                        url: opened.url.clone(),
+                        origin: extract_host(&opened.url),
+                        title: opened.title.clone(),
+                        owner: TabOwner::Agent {
+                            agent_id: agent_id.to_string(),
+                            session_id: session_id.map(str::to_string),
+                        },
+                        state: TabState::Idle,
+                        pinned_keep_open: false,
+                        form_dirty: false,
+                        pending_operation: include_inspect,
+                        group_label,
+                        lease_expires_epoch_secs: Some(now.saturating_add(lease_ttl)),
+                        last_used_epoch_secs: now,
+                    };
+                    st.pool.upsert(managed.clone());
+                    let _ = st.store.upsert_tab_lease(&managed);
+                    let _ = st.store.record_audit(
+                        now,
+                        agent_id,
+                        session_id,
+                        "tabs.open",
+                        Some(selected_alias.as_str()),
+                        Some(&managed.id),
+                        "opened",
+                        &target_url,
+                    );
+                    managed
                 };
-                st.pool.upsert(managed.clone());
-                let _ = st.store.upsert_tab_lease(&managed);
-                let _ = st.store.record_audit(
-                    now,
-                    agent_id,
-                    session_id,
-                    "tabs.open",
-                    Some(selected_alias.as_str()),
-                    Some(&managed.id),
-                    "opened",
-                    &target_url,
-                );
-                Ok(json!({
+
+                let mut out = json!({
                     "tab_id": managed.id,
                     "profile": selected_alias,
                     "url": managed.url,
                     "reused": false,
                     "evicted_tabs": evicted_tab_ids,
-                }))
+                });
+                if include_inspect {
+                    let mut guard = PendingOpGuard::new(
+                        Arc::clone(&self.state),
+                        Arc::clone(&self.adapter),
+                        managed.id.clone(),
+                    );
+                    let snap =
+                        retry_transient(|| self.adapter.snapshot(&managed.id, max_items)).await?;
+                    let mut st = self.state.lock().await;
+                    st.pool.mark_idle(&managed.id, now, None);
+                    guard.disarm();
+                    let (safe_outline, truncated) =
+                        wrap_untrusted_web_content(&snap.outline, max_response_bytes);
+                    out["title"] = json!(snap.title);
+                    out["truncated"] = json!(truncated);
+                    out["outline"] = json!(safe_outline);
+                }
+                Ok(out)
             }
         }
     }
@@ -1184,7 +1259,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             owner
         };
 
-        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
+        let mut guard = PendingOpGuard::new(
+            Arc::clone(&self.state),
+            Arc::clone(&self.adapter),
+            tab_id.to_string(),
+        );
         if matches!(owner_kind, TabOwner::UserLent) {
             self.adapter.release_lent_tab(tab_id).await?;
             let mut st = self.state.lock().await;
@@ -1227,6 +1306,16 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
+        if (force_idle_all || close_orphans) && actor != "cli-admin" && actor != "cli" {
+            return Err(TabReleError::Unauthorized(
+                "tabs.cleanup with all_idle/orphans requires CLI admin".to_string(),
+            ));
+        }
+
+        if close_orphans {
+            self.sync_adapter_state().await;
+        }
+
         let (candidates, orphan_candidates): (Vec<String>, Vec<String>) = {
             let st = self.state.lock().await;
             let ids = if force_idle_all {
@@ -1248,7 +1337,10 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             let orphans = if close_orphans {
                 st.orphan_adapter_tabs
                     .iter()
-                    .filter(|t| matches!(t.owner, TabOwner::Agent { .. }))
+                    .filter(|t| {
+                        matches!(t.owner, TabOwner::Agent { .. })
+                            && st.pool.get(&t.tab_id).is_none()
+                    })
                     .map(|t| t.tab_id.clone())
                     .collect()
             } else {
@@ -1317,7 +1409,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             }
             st.config.daemon.max_response_bytes
         };
-        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
+        let mut guard = PendingOpGuard::new(
+            Arc::clone(&self.state),
+            Arc::clone(&self.adapter),
+            tab_id.to_string(),
+        );
 
         let snap_res = retry_transient(|| self.adapter.snapshot(tab_id, max_items)).await;
         {
@@ -1349,10 +1445,19 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .and_then(Value::as_str)
             .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?
             .to_string();
+        let include_inspect = params
+            .get("inspect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_items = params
+            .get("max_items")
+            .and_then(Value::as_u64)
+            .unwrap_or(60)
+            .min(200) as usize;
 
         if let Some(nav_url) = params.get("navigate_url").and_then(Value::as_str) {
             let validated = validate_navigation_url(nav_url)?;
-            let policy = {
+            let max_bytes = {
                 let mut st = self.state.lock().await;
                 st.pool.authorize_use(agent_id, session_id, &tab_id)?;
                 let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
@@ -1371,40 +1476,63 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 if let Some(t) = st.pool.get_mut(&tab_id) {
                     t.pending_operation = true;
                 }
-                pol
+                st.config.daemon.max_response_bytes
             };
-            let _ = policy;
-            let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
+            let mut guard = PendingOpGuard::new(
+                Arc::clone(&self.state),
+                Arc::clone(&self.adapter),
+                tab_id.clone(),
+            );
             let nav_res =
                 retry_transient(|| self.adapter.navigate(&tab_id, validated.as_str())).await;
-            let mut st = self.state.lock().await;
-            st.pool.mark_idle(
-                &tab_id,
-                now,
-                if nav_res.is_ok() { Some(false) } else { None },
-            );
-            guard.disarm();
             let tab = match nav_res {
                 Ok(t) => t,
                 Err(err) => {
+                    let mut st = self.state.lock().await;
+                    st.pool.mark_idle(&tab_id, now, None);
+                    guard.disarm();
                     if let Some(managed) = st.pool.get(&tab_id).cloned() {
                         let _ = st.store.upsert_tab_lease(&managed);
                     }
                     return Err(err);
                 }
             };
-            if let Some(managed) = st.pool.get_mut(&tab_id) {
-                managed.url = tab.url.clone();
-                managed.origin = extract_host(&tab.url);
-                managed.title = tab.title.clone();
-                let snap = managed.clone();
-                let _ = st.store.upsert_tab_lease(&snap);
+            {
+                let mut st = self.state.lock().await;
+                if let Some(managed) = st.pool.get_mut(&tab_id) {
+                    managed.url = tab.url.clone();
+                    managed.origin = extract_host(&tab.url);
+                    managed.title = tab.title.clone();
+                    managed.form_dirty = false;
+                    let snap = managed.clone();
+                    let _ = st.store.upsert_tab_lease(&snap);
+                }
             }
-            return Ok(json!({
+            let snap = if include_inspect {
+                Some(retry_transient(|| self.adapter.snapshot(&tab_id, max_items)).await?)
+            } else {
+                None
+            };
+            {
+                let mut st = self.state.lock().await;
+                st.pool.mark_idle(&tab_id, now, Some(false));
+                guard.disarm();
+                if let Some(managed) = st.pool.get(&tab_id).cloned() {
+                    let _ = st.store.upsert_tab_lease(&managed);
+                }
+            }
+            let mut out = json!({
                 "tab_id": tab_id,
                 "action": "navigate",
                 "url": tab.url,
-            }));
+            });
+            if let Some(s) = snap {
+                let (safe_outline, truncated) = wrap_untrusted_web_content(&s.outline, max_bytes);
+                out["title"] = json!(s.title);
+                out["truncated"] = json!(truncated);
+                out["outline"] = json!(safe_outline);
+            }
+            return Ok(out);
         }
 
         let action: BrowserAction = serde_json::from_value(
@@ -1415,7 +1543,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
         )
         .map_err(|e| TabReleError::ConfigInvalid(format!("invalid action payload: {e}")))?;
 
-        {
+        let max_bytes = {
             let mut st = self.state.lock().await;
             st.pool.authorize_use(agent_id, session_id, &tab_id)?;
             let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
@@ -1449,24 +1577,52 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             if let Some(t) = st.pool.get_mut(&tab_id) {
                 t.pending_operation = true;
             }
-        }
+            st.config.daemon.max_response_bytes
+        };
 
-        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
+        let mut guard = PendingOpGuard::new(
+            Arc::clone(&self.state),
+            Arc::clone(&self.adapter),
+            tab_id.clone(),
+        );
         let marks_dirty = action.marks_form_dirty();
         let act_res = retry_transient(|| self.adapter.act(&tab_id, action.clone())).await;
 
-        let mut st = self.state.lock().await;
-        let dirty_update = if act_res.is_ok() && marks_dirty {
-            Some(true)
+        let outcome = match act_res {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let mut st = self.state.lock().await;
+                st.pool.mark_idle(&tab_id, now, None);
+                guard.disarm();
+                if let Some(managed) = st.pool.get(&tab_id).cloned() {
+                    let _ = st.store.upsert_tab_lease(&managed);
+                }
+                return Err(err);
+            }
+        };
+
+        if marks_dirty {
+            let mut st = self.state.lock().await;
+            if let Some(managed) = st.pool.get_mut(&tab_id) {
+                managed.form_dirty = true;
+                let snap = managed.clone();
+                let _ = st.store.upsert_tab_lease(&snap);
+            }
+        }
+
+        let snap = if include_inspect {
+            Some(retry_transient(|| self.adapter.snapshot(&tab_id, max_items)).await?)
         } else {
             None
         };
+
+        let mut st = self.state.lock().await;
+        let dirty_update = if marks_dirty { Some(true) } else { None };
         st.pool.mark_idle(&tab_id, now, dirty_update);
         guard.disarm();
         if let Some(managed) = st.pool.get(&tab_id).cloned() {
             let _ = st.store.upsert_tab_lease(&managed);
         }
-        let outcome = act_res?;
         let _ = st.store.record_audit(
             now,
             agent_id,
@@ -1477,7 +1633,14 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             "ok",
             &outcome.action,
         );
-        Ok(serde_json::to_value(outcome).unwrap_or_default())
+        let mut out = serde_json::to_value(outcome).unwrap_or_default();
+        if let Some(s) = snap {
+            let (safe_outline, truncated) = wrap_untrusted_web_content(&s.outline, max_bytes);
+            out["title"] = json!(s.title);
+            out["truncated"] = json!(truncated);
+            out["outline"] = json!(safe_outline);
+        }
+        Ok(out)
     }
 
     async fn op_tabs_screenshot(
@@ -1502,7 +1665,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 t.pending_operation = true;
             }
         }
-        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
+        let mut guard = PendingOpGuard::new(
+            Arc::clone(&self.state),
+            Arc::clone(&self.adapter),
+            tab_id.to_string(),
+        );
         let shot = self.adapter.screenshot(tab_id, full_page).await;
         let mut st = self.state.lock().await;
         st.pool.mark_idle(tab_id, now, None);
@@ -1584,9 +1751,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 .filter(|t| {
                     matches!(
                         &t.owner,
-                        TabOwner::Agent { session_id: Some(s), .. } if s == sid
+                        TabOwner::Agent { agent_id: owner_aid, session_id: Some(s) }
+                        if s == sid && (actor == "cli-admin" || owner_aid == actor)
                     ) && (!t.form_dirty || force)
                         && !t.pinned_keep_open
+                        && !t.pending_operation
                 })
                 .map(|t| t.id.clone())
                 .collect()

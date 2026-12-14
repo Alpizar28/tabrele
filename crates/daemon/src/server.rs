@@ -114,7 +114,7 @@ pub async fn serve_unix<A: BrowserAdapter + 'static>(
     Ok(())
 }
 
-async fn handle_connection<A: BrowserAdapter>(
+async fn handle_connection<A: BrowserAdapter + 'static>(
     stream: UnixStream,
     expected_token: &str,
     request_timeout: Duration,

@@ -695,20 +695,42 @@ async fn pending_operation_clears_when_ipc_request_times_out() {
     .await;
     assert!(timed_out.is_err(), "expected mid-flight cancellation");
 
-    adapter.set_delay_ms(0).await;
-    tokio::task::yield_now().await;
-
-    let insp = engine
+    // While adapter settlement is still in flight, conflicting ops MUST be rejected with TAB_BUSY.
+    let conflict = engine
         .handle_call(
             "agent-t",
             Some("sess-t"),
-            "tabs.inspect",
-            json!({ "tab_id": tab_id }),
+            "tabs.act",
+            json!({
+                "tab_id": tab_id,
+                "action": { "kind": "click", "target": "e1" }
+            }),
         )
-        .await;
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.to_structured().error_code, "TAB_BUSY");
+
+    adapter.set_delay_ms(0).await;
+    let mut settled = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if engine
+            .handle_call(
+                "agent-t",
+                Some("sess-t"),
+                "tabs.inspect",
+                json!({ "tab_id": tab_id }),
+            )
+            .await
+            .is_ok()
+        {
+            settled = true;
+            break;
+        }
+    }
     assert!(
-        insp.is_ok(),
-        "tab must not remain stuck as TAB_BUSY after cancellation: {insp:?}"
+        settled,
+        "tab must recover after post-cancellation reconciliation confirms completion"
     );
 
     adapter.inject_transient_failures(1).await;
@@ -735,17 +757,25 @@ async fn pending_operation_clears_when_ipc_request_times_out() {
             .await
             .unwrap_err();
         assert_eq!(close.to_structured().error_code, "TAB_BUSY");
-        // Dropping the in-flight reuse must release its reservation.
+        // Dropping the in-flight reuse must wait until reconciliation settles.
     }
-    let reused = engine
-        .handle_call(
-            "agent-t",
-            Some("sess-t"),
-            "tabs.open",
-            json!({ "url": "https://app.corp.example.com/recovered", "profile": "work" }),
-        )
-        .await
-        .unwrap();
+    let mut reused = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if let Ok(r) = engine
+            .handle_call(
+                "agent-t",
+                Some("sess-t"),
+                "tabs.open",
+                json!({ "url": "https://app.corp.example.com/recovered", "profile": "work" }),
+            )
+            .await
+        {
+            reused = Some(r);
+            break;
+        }
+    }
+    let reused = reused.expect("expected tab reuse after cancellation reconciliation");
     assert_eq!(reused["tab_id"], tab_id);
     assert_eq!(reused["reused"], true);
 
@@ -897,6 +927,38 @@ async fn form_dirty_resets_on_navigate_and_respects_explicit_force_close() {
         "TAB_NOT_OWNED_BY_AGENT"
     );
 
+    // Foreign sessions.stop with force=true must NOT close another agent's session tabs:
+    let foreign_stop = engine
+        .handle_call(
+            "other-agent",
+            Some("sess-other"),
+            "sessions.stop",
+            json!({ "session_id": "sess-d", "force": true }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(foreign_stop["closed_tabs"], json!([]));
+
+    // Personal tabs must NEVER be closable even with force=true:
+    let personal_force = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.release",
+            json!({ "tab_id": "user-personal-1", "close": true, "force": true }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(personal_force.to_structured().error_code, "TAB_NOT_FOUND");
+    assert!(
+        adapter
+            .list_tabs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.tab_id == "user-personal-1")
+    );
+
     // Owner session stop with force=true closes it:
     let stopped = engine
         .handle_call(
@@ -948,6 +1010,17 @@ async fn stress_four_profiles_100_ops_concurrency_orphans_and_leases() {
         .await
         .unwrap();
     assert_eq!(diag0["orphan_adapter_tabs"].as_array().unwrap().len(), 1);
+
+    let rogue_cleanup = engine
+        .handle_call(
+            "rogue-agent",
+            Some("rogue-sess"),
+            "tabs.cleanup",
+            json!({ "all_idle": false, "orphans": true }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rogue_cleanup.to_structured().error_code, "UNAUTHORIZED");
 
     let orphan_clean = engine
         .handle_call(
