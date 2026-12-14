@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-release:
+    name: Build Linux x86_64 release artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Package archive and SHA256SUMS
+        run: bash scripts/package-release.sh "$GITHUB_REF_NAME"
+
+      - name: Verify release archive installs cleanly
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          read -r checksum archive < dist/SHA256SUMS
+          ./scripts/test-install-uninstall.sh --tarball "$PWD/dist/$archive" --sha256 "$checksum"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/tabrele-*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Alpizar28/tabrele"
@@ -19,16 +19,22 @@ rust-version = "1.89"
 anyhow = "1"
 async-trait = "0.1"
 clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
+criterion = "0.8"
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "process", "io-util"] }
 toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
 
 tabrele-core = { path = "crates/core" }
 tabrele-browser-adapters = { path = "crates/browser-adapters" }

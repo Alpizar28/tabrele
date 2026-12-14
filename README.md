@@ -3,10 +3,14 @@
 </p>
 
 <p align="center">
+  <img src="assets/logo.svg" alt="TabRele logo" width="64" />
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14B8A6.svg" alt="MIT License"></a>
   <a href="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml"><img src="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/rust-1.89%2B-F8FAFC?labelColor=111317" alt="Rust 1.89+">
-  <img src="https://img.shields.io/badge/status-M0%20Architecture%20%26%20Core-2DD4BF?labelColor=111317" alt="Status: M0">
+  <img src="https://img.shields.io/badge/release-v0.1.0--rc.1%20Prerelease-2DD4BF?labelColor=111317" alt="v0.1.0-rc.1 Prerelease">
 </p>
 
 # TabRele
@@ -15,27 +19,88 @@
 
 Open-source browser orchestration for AI agents. Persistent multi-profile connections, intelligent tab reuse, automatic reconnection, and resource management. Built with Rust and MCP. Local-first by design.
 
-TabRele gives AI coding and assistant agents ([OpenCode](https://opencode.ai), Codex, Claude Code, Cursor, and any MCP client) a local Rust control plane (`tabreled`, `tabrele-mcp`, `tabrele`) that routes tasks to the right real Chrome profile, isolates concurrent agents, enforces tab quotas, and protects your personal tabs—without reimplementing low-level browser automation already solved by [`anomalyco/browse`](https://github.com/anomalyco/browse).
+<p align="center">
+  <img src="assets/demo.gif" alt="TabRele synthetic multi-agent orchestration demo" width="88%" />
+</p>
 
 ---
 
-## Current Project Status (Transparent Capability Matrix)
+## The Problem
 
-TabRele is currently in **Milestone M0 (Research, Validation & Core Domain Architecture)**. Features are listed accurately by current implementation state:
+AI coding agents increasingly need authenticated browser access across multiple work, staging, and personal Chrome profiles—not fresh headless Chromium windows that lose logins every session. Yet raw browser bridges expose large tool schemas (`53.8 KB`+), allow concurrent agents to collide over the same browser surface, silently fall back across profiles, accumulate dozens of duplicate tabs, and force users to manage internal browser IDs, tokens, and ports by hand.
+
+TabRele gives AI agents ([OpenCode](https://opencode.ai), Codex, Claude Code, Cursor, and any MCP client) a local Rust control plane (`tabreled`, `tabrele-mcp`, `tabrele`) that routes natural-language or domain requests to the exact Chrome profile you authorized, isolates concurrent sessions, enforces tab quotas from the daemon, protects personal and active-form tabs, and cuts tool calls in half—building cleanly atop [`anomalyco/browse`](https://github.com/anomalyco/browse) without reimplementing low-level CDP/extension automation.
+
+---
+
+## Why TabRele?
+
+| Dimension | Playwright MCP | Direct `anomalyco/browse` | **TabRele** |
+|---|---|---|---|
+| **Real authenticated Chrome profiles** | Ephemeral headless Chromium | Yes (single relay) | **Yes — named multi-profile routing + strict no-silent-switch** |
+| **Daemon-enforced tab quotas** | None | Idle timer only | **Yes (`3/agent`, `3/session`, `6/profile`, `10/global`)** |
+| **Multi-agent / session isolation** | Separate browser instances | Shared relay surface | **Yes (`(agent_id, session_id)` lease isolation)** |
+| **Personal & active-form safety** | Not applicable (isolated) | Lent-tab guard | **Personal tabs invisible + `form_dirty` guard + SPA reset** |
+| **Compound 1-call open/act+inspect** | No (`2` calls/page) | No (`2` calls/page) | **Yes (`inspect=true` -> `3` MCP calls vs `6`)** |
+| **MCP schema footprint (`tools/list`)** | `25` tools (`22,924 B` / `5,581` `o200k` tok) | `26` tools (`53,827 B`) | **`12` tools (`9,185 B` / `2,567` `o200k` tok)** |
+| **Setup & recovery UX** | Per-config flags/ports | Manual browser IDs/ports | **Interactive `tabrele setup`, `doctor`, auto-link, orphan pruning** |
+
+---
+
+## Quickstart
+
+Install TabRele (from the verified release candidate tarball or from source) and wire your local Chrome profiles in one pass:
+
+```bash
+# Option A: Install verified Linux x86_64 release candidate binaries + global Agent Skill
+curl -fsSLO https://raw.githubusercontent.com/Alpizar28/tabrele/v0.1.0-rc.1/scripts/install.sh
+bash install.sh --release v0.1.0-rc.1 --install-skills
+
+# Option B: Build from source
+git clone https://github.com/Alpizar28/tabrele.git && cd tabrele
+./scripts/install.sh --from-source --install-skills
+```
+
+Make sure pinned upstream `anomalyco/browse v0.4.0` is installed at `~/.local/bin/browse` (instructions in [docs/installation.md](docs/installation.md)), then run:
+
+```bash
+tabrele doctor
+tabrele setup
+```
+
+Test everything locally anytime with zero browser risk using the synthetic demo:
+
+```bash
+./scripts/demo-synthetic.sh
+```
+
+Update safely (`./scripts/update.sh`) or uninstall cleanly (`./scripts/uninstall.sh`). See [docs/quickstart.md](docs/quickstart.md) and [docs/installation.md](docs/installation.md).
+
+---
+
+## Features & Capability Status (`v0.1.0-rc.1`)
 
 | Capability | Status | Details |
 |---|---|---|
-| Core domain engine (`tabrele-core`) | **Implemented (M0)** | Profile aliases, natural-language matching, preferred-profile auto-restore on reconnect, domain-to-profile routing with conflict detection, per-agent/global `TabPool` quotas, cross-agent isolation, and strict `UserPersonal`/`UserLent` tab protection. |
-| Declarative config & validation (`tabrele.toml`) | **Implemented (M0)** | `tabrele config validate`, `tabreled --check-config`, loopback-only bind enforcement (`127.0.0.1` / `::1`). |
-| Embedded SQLite persistence (`tabreled`) | **Implemented (M0)** | Bundled SQLite schema (`profiles`, `domain_rules`, `tab_leases`, `audit_events`) with WAL mode and graceful shutdown. |
-| MCP server scaffold (`tabrele-mcp` via `rmcp`) | **Implemented (M0)** | Stdio MCP server exposing diagnostic tools (`tabrele_status`, `tabrele_list_profiles`, `tabrele_resolve_profile`). |
-| Deterministic `MockAdapter` & integration tests | **Implemented (M0)** | Multi-profile orchestration, quota eviction, and personal-tab safety verified in CI. |
-| Upstream `anomalyco/browse` `v0.4.0` validation | **Experimental (M0)** | Isolated sandbox script (`scripts/validate-upstream-browse.sh`) verifying `/version`, auth enforcement, client-aware tools, concurrency, and restart recovery. |
-| Live `BrowseAdapter` HTTP transport & relay supervision | **Planned (M1)** | Live connection pooling, auto-reconnect supervisor, and `systemd --user` runtime management. |
-| Live multi-agent tab lease execution & cleanup | **Planned (M2)** | Real browser tab opening, origin-scoped reuse, idle reaping, and background tab groups. |
-| Full MCP browser orchestration toolset & agent installer | **Planned (M3)** | End-to-end tool execution and one-command MCP registration for OpenCode, Codex, Claude Code, and Cursor. |
-| Per-profile policy enforcement, audit & Criterion benchmarks | **Planned (M4)** | Runtime `read-only`/`confirm`/`deny` guardrails, prompt-injection defenses, and reproducible N-tab benchmarks. |
-| Pre-built binaries (`v0.1.0`) & verifiable installer | **Planned (M5)** | GitHub Releases archives with SHA-256 checksums. |
+| **M1:** Live `BrowseAdapter` + `BrowseRelaySupervisor` | **Implemented** | Authenticated local HTTP (`127.0.0.1:19989`), isolated TabRele XDG relay sandbox, automatic startup/shutdown, cancel-safe HTTP drops with post-cancel reconciliation barrier, backoff+jitter reconnection, preferred-profile auto-restore, and strict no-silent-switch. |
+| **M1:** Persistent Profile Registry & Deterministic Routing | **Implemented** | Stable profile IDs, customizable aliases (`add`/`rename`/`remove`/`revoke`), domain-to-profile routing, diacritic-aware NL resolution with ambiguity detection, and safe 1:1 browser auto-linking. |
+| **M2:** Tab Manager, Leases, Orphan Pruning & Quotas | **Implemented** | Daemon-enforced limits (`3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL), RAII `PendingOpGuard` conflict barrier across timeouts, active-form `form_dirty` + SPA reset, 2-tick debounced stale lease pruning, CLI-restricted orphan tab cleanup, and strict `UserPersonal`/`UserLent` safety. |
+| **M3:** Compact 12-Tool MCP Server (`tabrele-mcp`) | **Implemented** | `rmcp` stdio server with 12 strict-schema tools (`9,185 B`), compound `inspect=true` on `tabrele_open` and `tabrele_act`, structured error hints, optional explicit `force` close, and 3-strike retry-loop guard. |
+| **M3:** Full CLI, Interactive Setup, Updater & Installers | **Implemented** | `tabrele` CLI (`init`, `setup` with Chrome `Local State` discovery & recovery menu, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, opt-in `mcp-configure` for OpenCode/Codex/Claude Code/Cursor) + `scripts/install.sh`, `scripts/update.sh`, `scripts/uninstall.sh`. |
+| **M4:** Local IPC Security, Policies & Auditing | **Implemented** | `0600` Unix socket + Linux `SO_PEERCRED` UID check + `0600` Bearer token, `http(s)`-only URLs, `allow`/`read-only`/`confirm`/`deny` policies, rate limiting, rotating redacted logs, untrusted web content wrappers, and ADR-0004 relay isolation. |
+| **Live Quad-Profile Real Chrome Stress & Benchmarks** | **Verified (4 profiles)** | Verified across 4 simultaneous real Chrome profiles (`100` navigations / `200` MCP calls, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) + real `tiktoken` (`o200k_base` / `cl100k_base`) benchmarks ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
+| **M5:** Public GitHub Release Artifacts (`v0.1.0-rc.1`) | **Published Prerelease** | Experimental Linux `x86_64` tarball + `SHA256SUMS` prerelease (`v0.1.0-rc.1`) via `.github/workflows/release.yml`; `v0.1.0` stable awaits broader multi-user soak. |
+
+---
+
+## Compatibility
+
+| Platform / Client | Support Status (`v0.1.0-rc.1`) | Notes |
+|---|---|---|
+| **Ubuntu / Linux `x86_64`** | **Primary supported target** | Verified on Ubuntu 24.04 with `systemd --user` and Google Chrome desktop. |
+| **Google Chrome / Chromium + `anomalyco/browse v0.4.0`** | **Supported** | Pinned upstream relay commit `196ff200874e`; note Ubuntu's `/usr/bin/browse` (`xdg-open`) is ignored cleanly. |
+| **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Automatic `tabrele setup mcp` with timestamped `.bak` backups + global `SKILL.md` installation. |
+| **macOS / Windows** | **Planned (M6 — Issue #13)** | Core crate compiles generically, while IPC peer-cred & `systemd --user` automation currently target Linux. |
 
 ---
 
@@ -43,84 +108,52 @@ TabRele is currently in **Milestone M0 (Research, Validation & Core Domain Archi
 
 ```mermaid
 flowchart LR
-    Agents["OpenCode / Codex / Claude Code / Cursor"] --> MCP["tabrele-mcp (rmcp)"]
-    User["Developer CLI (tabrele)"] --> Daemon["tabreled (systemd --user)"]
-    MCP --> Daemon
-    Daemon --> Core["tabrele-core\nProfiles • NL Match • Domain Router\nTab Quotas • Agent Isolation • Policies"]
-    Core --> SQLite[("SQLite (bundled)")]
+    Agents["OpenCode • Codex • Claude Code • Cursor"] --> MCP["tabrele-mcp (12 compact tools, rmcp)"]
+    User["Developer CLI (tabrele)"] --> UDS["Unix Socket (0600 + SO_PEERCRED + Bearer)"]
+    MCP --> UDS
+    UDS --> Daemon["tabreled (systemd --user)"]
+    Daemon --> Core["tabrele-core\nProfiles • Routing • Leases & Quotas • Security"]
+    Core --> SQLite[("SQLite WAL (bundled)")]
     Daemon --> Adapter["BrowserAdapter Trait"]
-    Adapter --> Browse["BrowseAdapter (pinned anomalyco/browse v0.4.0)"]
-    Adapter --> Mock["MockAdapter (tests & benchmarks)"]
+    Adapter --> Browse["BrowseAdapter (isolated anomalyco/browse v0.4.0)"]
+    Adapter --> Mock["MockAdapter (E2E & benchmarks)"]
 ```
 
-- See [docs/architecture/overview.md](docs/architecture/overview.md) for component boundaries.
-- See [docs/architecture/upstream-browse-validation.md](docs/architecture/upstream-browse-validation.md) for the upstream audit and experimental evidence.
-- See [docs/adr/0001-control-plane-adapter-over-browse.md](docs/adr/0001-control-plane-adapter-over-browse.md), [ADR-0002](docs/adr/0002-defer-custom-browser-extension.md), and [ADR-0003](docs/adr/0003-local-storage-ipc-and-auth.md).
+- Architecture: [docs/architecture/overview.md](docs/architecture/overview.md)
+- Upstream validation: [docs/architecture/upstream-browse-validation.md](docs/architecture/upstream-browse-validation.md)
+- ADRs: [0001](docs/adr/0001-control-plane-adapter-over-browse.md), [0002](docs/adr/0002-defer-custom-browser-extension.md), [0003](docs/adr/0003-local-storage-ipc-and-auth.md), [0004](docs/adr/0004-relay-isolation-and-ipc-security.md)
+- Threat model: [docs/security/threat-model.md](docs/security/threat-model.md)
+- CLI & MCP References: [docs/cli-reference.md](docs/cli-reference.md) • [docs/mcp-reference.md](docs/mcp-reference.md)
 
 ---
 
-## Quickstart (From Source — M0)
+## Transparent Benchmarks
 
-Requirements: Rust `1.89+` (`cargo`, `rustfmt`, `clippy`) and a C compiler (`gcc` / `cc` for bundled SQLite).
+Measured directly on Ubuntu 24.04 `x86_64` (`rustc 1.100.1`) with **`tiktoken` (`o200k_base` & `cl100k_base`)** over exact JSON-RPC wire frames on the identical 3-page loopback HTTP fixture ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)):
 
-```bash
-git clone https://github.com/Alpizar28/tabrele.git
-cd tabrele
+| Comparison (3-Page Navigate + Inspect) | MCP / HTTP Calls | Tabs Created / Reused | `o200k_base` Tokens (`schema + task = total`) | `cl100k_base` Tokens |
+|---|---|---|---|---|
+| **Playwright MCP (headless isolated)** | `6` | `1` context / `2` reuses | `5,581 + 1,142 = 6,723` | `6,683` |
+| **Browse v0.4.0 Direct (real Chrome HTTP)** | `6` | `1` / `2` reuses | `— + 771` *(raw HTTP, no MCP schema)* | `767` *(raw HTTP)* |
+| **TabRele Standard (`open` + `inspect` x3)** | `6` | `1` / `2` reuses | `2,567 + 1,388 = 3,955` | `3,942` |
+| **TabRele Compound (`open(inspect=true)` x3)** | **`3` (`-50%`)** | **`1` / `2` reuses** | **`2,567 + 1,049 = 3,616` (`-46.2%`)** | **`3,609` (`-46.0%`)** |
 
-# Build and run all unit & integration tests
-cargo test --workspace
-
-# Inspect local environment readiness (Chrome, systemd --user, upstream browse)
-cargo run -p tabrele-cli -- doctor
-
-# Validate a synthetic multi-profile configuration
-cargo run -p tabrele-cli -- config validate examples/tabrele.example.toml
-
-# Test natural-language profile resolution and domain routing
-cargo run -p tabrele-cli -- profiles resolve --config examples/tabrele.example.toml "work email"
-cargo run -p tabrele-cli -- profiles resolve --config examples/tabrele.example.toml "https://docs.example.org/spec"
-
-# Verify daemon config + SQLite schema initialization and MCP scaffold
-cargo run -p tabrele-daemon -- --check-config examples/tabrele.example.toml
-cargo run -p tabrele-mcp -- --check
-```
-
-To reproduce the isolated upstream `anomalyco/browse v0.4.0` relay validation without modifying any personal browser profile or config:
-
-```bash
-./scripts/validate-upstream-browse.sh
-```
+- **Live quad-profile Chrome stress (4 concurrent sessions):** `100` navigations / `200` MCP calls in `9,076 ms` (**`92.0%` tab reuse**, **`100.0%` success**, `p50=164.61 ms` / `p95=391.22 ms`, **`657.2 ms`** daemon restart recovery across `4/4` profiles).
+- **Daemon footprint:** `~8.0–9.2 MiB` `tabreled` + `~12.0 MiB` `browse serve` + `~2.2–6.9 MiB` `tabrele-mcp` worker (vs `+945 MiB` RSS peak delta when Playwright spawns a fresh headless Chromium tree).
+- **Microbenchmarks (Criterion):** `3.03 µs` domain routing (`50` rules), `59.89 µs` tab acquire (`200` tabs).
 
 ---
 
-## Repository Layout
+## Known Limitations (`v0.1.0-rc.1`)
 
-- `crates/core` (`tabrele-core`): Pure domain logic (profile registry, NL matching, domain routing, tab pool & quotas, config, `BrowserAdapter` trait).
-- `crates/browser-adapters` (`tabrele-browser-adapters`): `MockAdapter` and pinned `BrowseAdapter` contract.
-- `crates/daemon` (`tabreled`): Persistent control-plane daemon with bundled SQLite state repository.
-- `crates/mcp` (`tabrele-mcp`): MCP server powered by `rmcp`.
-- `crates/cli` (`tabrele`): User-facing CLI powered by `clap`.
-- `skills/tabrele/`: Portable [Agent Skill](skills/tabrele/SKILL.md) for MCP-capable agents.
-- `examples/`: Synthetic `tabrele.example.toml`, `systemd --user` service unit, and MCP client snippets.
-- `docs/`: Architecture docs, ADRs, release strategy, and [STRIDE threat model](docs/security/threat-model.md).
-- `benchmarks/`: Reproducible benchmark methodology and target SLOs.
-- `scripts/`: Isolated upstream validation helper.
+- **Upstream dependency:** Live Chrome mode requires `anomalyco/browse v0.4.0` installed locally (`~/.local/bin/browse`) and the Browse Chrome Web Store extension installed once per Chrome profile.
+- **Same-origin / single-user trust model:** Per [ADR-0004](docs/adr/0004-relay-isolation-and-ipc-security.md), TabRele isolates its relay inside `0700` XDG directories, but any process running under the *same OS user* can bypass TabRele if it reads the relay token directly.
+- **Experimental RC scope:** Built for single-workstation Linux `x86_64` (`Ubuntu` + `systemd --user`) using local loopback fixtures for stress/benchmarks; macOS and Windows support are tracked under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) for M6.
 
 ---
 
-## Security & Privacy Design
+## Roadmap, Contributing & License
 
-- **Local-first & zero telemetry:** No cloud dependencies, no external analytics.
-- **Personal tab protection:** `UserPersonal` tabs are never touched, reused, or closed by agents.
-- **No credential extraction:** TabRele never exports or logs browser cookies or tokens.
-- **Prompt-injection awareness:** Web content and page-supplied tool definitions are treated as untrusted inputs ([docs/security/threat-model.md](docs/security/threat-model.md)).
-
----
-
-## Contributing, License & Attribution
-
-- Roadmap: [ROADMAP.md](ROADMAP.md)
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Security policy: [SECURITY.md](SECURITY.md)
-- License: [MIT](LICENSE)
-- Upstream attributions: [NOTICE](NOTICE) (acknowledging [`anomalyco/browse`](https://github.com/anomalyco/browse), MIT License).
+- **Roadmap:** `M0`–`M4` complete, `M5` at Release Candidate `v0.1.0-rc.1`, `M6` multi-OS & community expansion ([ROADMAP.md](ROADMAP.md) & [CHANGELOG.md](CHANGELOG.md)).
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (disclosure guidelines).
+- **License & Attribution:** [MIT](LICENSE). Upstream attribution in [NOTICE](NOTICE) acknowledging [`anomalyco/browse`](https://github.com/anomalyco/browse) (MIT License).

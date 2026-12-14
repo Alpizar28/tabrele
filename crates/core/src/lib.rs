@@ -1,16 +1,31 @@
 pub mod adapter;
 pub mod config;
 pub mod error;
+pub mod ipc;
 pub mod profile;
 pub mod routing;
+pub mod security;
 pub mod tabs;
 
-pub use adapter::{AdapterHealth, AdapterProfile, AdapterTab, BrowserAdapter, OpenTabRequest};
+pub use adapter::{
+    ActionResult, AdapterHealth, AdapterProfile, AdapterTab, BrowserAction, BrowserAdapter,
+    HandoffResult, OpenTabRequest, PageSnapshot, ScreenshotResult,
+};
 pub use config::{DaemonConfig, TabReleConfig, UpstreamConfig};
-pub use error::TabReleError;
+pub use error::{StructuredError, TabReleError};
+pub use ipc::{
+    DaemonClient, IpcRequest, IpcResponse, default_browse_xdg_root, default_config_path,
+    default_log_dir, default_socket_path, default_state_db_path, default_token_path,
+};
 pub use profile::{
-    ConnectionState, ProfileAlias, ProfileMatch, ProfilePolicy, ProfileRecord, ProfileRegistry,
-    ProfileSpec,
+    BackoffPolicy, ConnectionState, ProfileAlias, ProfileMatch, ProfilePolicy, ProfileRecord,
+    ProfileRegistry, ProfileResolutionOutcome, ProfileSpec, fold_diacritics,
 };
 pub use routing::{DomainRouter, DomainRule, RouteDecision, RouteReason, extract_host};
-pub use tabs::{AcquireOutcome, ManagedTab, TabOwner, TabPool, TabQuotaConfig, TabState};
+pub use security::{
+    constant_time_eq, redact_sensitive, validate_navigation_url, wrap_untrusted_web_content,
+};
+pub use tabs::{
+    AcquireOutcome, LimitPolicy, ManagedTab, TabGrouping, TabOwner, TabPool, TabQuotaConfig,
+    TabState,
+};

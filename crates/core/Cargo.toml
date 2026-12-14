@@ -5,10 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Core browser orchestration domain logic for TabRele: profile registry, natural-language matching, domain routing, tab quotas, and policy guardrails."
+description = "Core browser orchestration domain logic for TabRele: profile registry, natural-language matching, domain routing, tab quotas, security guardrails, and IPC contract."
 
 [dependencies]
 async-trait.workspace = true
+criterion = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 toml.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "orchestration_bench"
+harness = false

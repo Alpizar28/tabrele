@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
 
@@ -11,7 +11,7 @@ env:
 
 jobs:
   rust-quality-and-tests:
-    name: Rust fmt, clippy, test, and smoke checks
+    name: Rust fmt, clippy, test, bench check, and smoke checks
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,18 +29,22 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run workspace tests
+      - name: Run full workspace tests (unit, integration, E2E)
         run: cargo test --workspace
 
-      - name: Smoke test binaries
+      - name: Compile benchmarks
+        run: cargo bench -p tabrele-core --no-run
+
+      - name: Smoke test binaries and sandbox installer
         run: |
           cargo run -p tabrele-cli -- --version
-          cargo run -p tabrele-cli -- doctor
+          cargo run -p tabrele-cli -- doctor --json
           cargo run -p tabrele-cli -- config validate examples/tabrele.example.toml
-          cargo run -p tabrele-cli -- profiles resolve --config examples/tabrele.example.toml "work email"
-          cargo run -p tabrele-cli -- profiles resolve --config examples/tabrele.example.toml "https://mail.corp.example.com"
+          cargo run -p tabrele-cli -- completions bash >/dev/null
           cargo run -p tabrele-daemon -- --check-config examples/tabrele.example.toml
           cargo run -p tabrele-mcp -- --check
+          ./scripts/test-install-uninstall.sh
+          ./scripts/demo-synthetic.sh
 
   privacy-and-hygiene-audit:
     name: Repository hygiene check

@@ -2,42 +2,40 @@
 
 **Slogan:** *Your browser. Your profiles. Your agents.*
 
-TabRele is built iteratively across seven public milestones (`M0`–`M6`). Capabilities are documented honestly in `README.md` as they graduate from **Planned** to **Experimental** to **Implemented**.
+## M0 — Research, Validation & Architecture (Completed)
+- [x] Verify local toolchain and initialize `Alpizar28/tabrele`.
+- [x] Audit and validate `anomalyco/browse v0.4.0` in an isolated sandbox.
+- [x] Author ADRs (`0001`–`0003`), architecture overview, and STRIDE threat model.
+- [x] Scaffold modular Rust workspace (`core`, `browser-adapters`, `daemon`, `mcp`, `cli`).
 
-## M0 — Research, Validation & Architecture (Current)
-- [x] Verify local toolchain and create public `Alpizar28/tabrele` repository.
-- [x] Audit and experimentally validate `anomalyco/browse` (`v0.4.0`) in an isolated sandbox.
-- [x] Author ADRs (`0001`–`0003`), system architecture, and STRIDE threat model.
-- [x] Scaffold modular Rust workspace (`core`, `browser-adapters`, `daemon`, `mcp`, `cli`) with CI and unit/integration tests.
+## M1 — Profile Registry & Persistent Connections (Implemented on `feat/full-implementation`)
+- [x] Live `BrowseAdapter` HTTP + Bearer token transport and `BrowseRelaySupervisor` in isolated XDG sandbox.
+- [x] Persistent SQLite profile registry, stable IDs, customizable aliases (`add`/`rename`/`remove`/`revoke`).
+- [x] Heartbeats, backoff+jitter reconnection, preferred-profile auto-restore, and strict no-silent-switch.
+- [x] Unix domain socket IPC (`0600` + `SO_PEERCRED` + Bearer auth) and `systemd --user` integration.
 
-## M1 — Profile Registry & Persistent Connections
-- [ ] Implement live `BrowseAdapter` HTTP + Bearer token transport and child relay supervision.
-- [ ] Persist profile registry, alias mappings, and connection health in SQLite (`tabreled`).
-- [ ] Automatic reconnection and preferred-profile restoration after disconnects/sleep.
-- [ ] Local authenticated IPC (`tabreled` Unix socket / loopback HTTP + Bearer token) and `systemd --user` unit installation.
+## M2 — Tab Management, Quotas & Concurrency (Implemented on `feat/full-implementation`)
+- [x] Daemon-enforced quotas (`3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL).
+- [x] Priority reuse, duplicate detection, active-form (`form_dirty`) protection, abandoned lease recovery.
+- [x] Concurrent agent isolation and strict `UserPersonal`/`UserLent` tab protection.
 
-## M2 — Tab Management, Quotas & Concurrency
-- [ ] Enforce per-agent and global tab quotas with safe LRU eviction against live browser adapters.
-- [ ] Execute intelligent same-agent tab reuse, domain routing, and natural-language profile selection end-to-end via `tabreled`.
-- [ ] Concurrent multi-agent lease isolation and background tab-group coordination.
-- [ ] Guaranteed personal-tab protection (`UserPersonal` never touched, `UserLent` never closed).
+## M3 — CLI, MCP, Skills & Agent Integration (Implemented on `feat/full-implementation`)
+- [x] Compact 12-tool `tabrele-mcp` (`rmcp`) with compound `inspect=true`, loop guard, and structured error hints.
+- [x] Full `tabrele` CLI (`init`, interactive `setup` with Chrome `Local State` discovery/auto-link, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup across OpenCode, Codex, Claude Code, and Cursor).
+- [x] Idempotent `scripts/install.sh` (`--release`, `--tarball`, `--from-source`, `--install-skills`), `scripts/update.sh`, `scripts/uninstall.sh`, reproducible `scripts/demo-synthetic.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
+- [x] Global OpenCode, Codex, Claude Code, and Cursor integration, `systemd --user` live verification, and multi-session concurrency verified against `tabreled`.
+- [x] Real quad-profile Chrome stress (`100` live navigations / `200` MCP calls across 4 concurrent sessions, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) and `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks (`benchmarks/RESULTS.md`).
+- [x] Interactive GUI pairing verified across 4 live Chrome profiles and MCP configuration verified across OpenCode, Codex, Claude Code, and Cursor.
 
-## M3 — CLI, MCP, Skills & Agent Integration
-- [ ] Expose full TabRele orchestration tools in `tabrele-mcp` via `rmcp`.
-- [ ] Expand `tabrele` CLI (`up`, `status`, `profiles`, `tabs`, `routes`, `doctor --fix`, agent auto-registration).
-- [ ] Validate integrations across OpenCode, Codex, Claude Code, and Cursor with Agent Skills.
+## M4 — Security, Stability & Benchmarks (Implemented on `feat/full-implementation`)
+- [x] Per-profile security policies (`allow`, `read-only`, `confirm`, `deny`), URL validation, rate limiting, and redacted rotating logs/audits.
+- [x] Untrusted web-content boundary markers, ADR-0004 anti-bypass isolation, cancel-safe `PendingOpGuard`, underlying HTTP timeout cancellation test, stale lease pruning, and orphan tab/process detection.
+- [x] Reproducible Criterion microbenchmarks, real-page benchmarks, and animated synthetic terminal demo (`assets/demo.gif`).
 
-## M4 — Security, Stability & Benchmarks
-- [ ] Enforce per-profile security policies (`allow`, `read-only`, `confirm`, `deny`) and structured audit logging.
-- [ ] Implement prompt-injection guardrails for page content and WebMCP annotations.
-- [ ] Build reproducible Criterion microbenchmarks and N-tab concurrency/reconnection E2E benchmarks.
-
-## M5 — v0.1.0 Public Release
-- [ ] Cross-compile Linux binaries via GitHub Releases with SHA-256 checksums and Sigstore/verifiable install script.
-- [ ] Publish installation walkthroughs, visual demos, and technical benchmarks.
-- [ ] Prepare crates.io publication for `tabrele-core` / `tabrele` and public community launch.
+## M5 — v0.1.0 Public Release (Release Candidate `v0.1.0-rc.1` Prepared)
+- [x] Prepared `v0.1.0-rc.1` workspace version, `SHA256SUMS` tarball dry-run verification, one-command `install.sh` / `update.sh`, and automated pre-release workflow.
+- [ ] Complete live quad-profile Chrome GUI extension validation with user profiles and publish `v0.1.0` after sign-off.
 
 ## M6 — Multi-Platform Expansion & Community
 - [ ] Evaluate macOS (`launchd`) and Windows support.
 - [ ] Evaluate additional backend adapters (guarded CDP bridge, direct CDP, Firefox WebDriver BiDi).
-- [ ] Community contributor onboarding and adapter SDK stabilization.
