@@ -1,9 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde::Serialize;
-use tabrele_browser_adapters::{UPSTREAM_BROWSE_COMMIT, UPSTREAM_BROWSE_VERSION};
-use tabrele_core::{TabReleConfig, default_config_path, default_socket_path, default_token_path};
+use tabrele_browser_adapters::{
+    BrowseAdapterConfig, BrowseRelaySupervisor, UPSTREAM_BROWSE_COMMIT, UPSTREAM_BROWSE_VERSION,
+};
+use tabrele_core::{
+    TabReleConfig, default_config_path, default_socket_path, default_token_path,
+    is_ipc_endpoint_active, user_home_dir,
+};
+
+use crate::chrome::detect_chrome_version;
 
 #[derive(Debug, Serialize)]
 pub struct DoctorReport {
@@ -24,16 +31,33 @@ pub struct DoctorReport {
 }
 
 fn check_cmd(bin: &str, args: &[&str]) -> Option<String> {
-    Command::new(bin)
-        .args(args)
-        .output()
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.output()
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
-fn check_systemd_user(warnings: &mut Vec<String>) -> String {
+#[cfg(windows)]
+fn check_cmd_any(bins: &[&str], args: &[&str]) -> Option<String> {
+    for bin in bins {
+        if let Some(v) = check_cmd(bin, args) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn check_service_manager(warnings: &mut Vec<String>) -> String {
     let sys_state = Command::new("systemctl")
         .args(["--user", "is-system-running"])
         .output()
@@ -70,6 +94,18 @@ fn check_systemd_user(warnings: &mut Vec<String>) -> String {
     }
 }
 
+#[cfg(windows)]
+fn check_service_manager(warnings: &mut Vec<String>) -> String {
+    let status = crate::service::windows_service_status();
+    if !status.starts_with("active") && !status.starts_with("starting") {
+        warnings.push(format!(
+            "tabreled background service is '{status}'; run `tabrele service start` or `tabrele logs`"
+        ));
+    }
+    format!("windows-user ({status})")
+}
+
+#[cfg(unix)]
 fn count_unrelated_failed_user_units() -> usize {
     let Ok(out) = Command::new("systemctl")
         .args(["--user", "--failed", "--no-legend", "--plain"])
@@ -88,25 +124,35 @@ pub fn detect_upstream_browse() -> String {
     if let Ok(path) = std::env::var("TABRELE_BROWSE_BIN")
         && !path.is_empty()
     {
-        return format!("configured via TABRELE_BROWSE_BIN ({path})");
+        let ver = check_cmd(&path, &["--version"]).unwrap_or_else(|| "configured".to_string());
+        return format!("configured via TABRELE_BROWSE_BIN ({path}, {ver})");
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let local = PathBuf::from(home).join(".local/bin/browse");
-        if local.is_file() {
-            let ver = check_cmd(&local.display().to_string(), &["--version"])
-                .unwrap_or_else(|| "installed".to_string());
-            return format!("found at {} ({ver})", local.display());
+
+    let supervisor = BrowseRelaySupervisor::new(BrowseAdapterConfig::default());
+    if let Some(local) = supervisor.resolve_binary() {
+        let ver = check_cmd(&local.display().to_string(), &["--version"])
+            .unwrap_or_else(|| "installed".to_string());
+        return format!("found at {} ({ver})", local.display());
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(target) = std::fs::read_link("/usr/bin/browse")
+            && target.to_string_lossy().contains("xdg-open")
+        {
+            return "not found in ~/.local/bin (/usr/bin/browse is Debian's xdg-open symlink)"
+                .to_string();
         }
     }
-    if let Ok(target) = std::fs::read_link("/usr/bin/browse")
-        && target.to_string_lossy().contains("xdg-open")
-    {
-        return "not found in ~/.local/bin (/usr/bin/browse is Debian's xdg-open symlink)"
-            .to_string();
-    }
-    match check_cmd("browse", &["--version"]) {
+
+    let exe = if cfg!(windows) {
+        "browse.exe"
+    } else {
+        "browse"
+    };
+    match check_cmd(exe, &["--version"]) {
         Some(v) => format!("found ({v})"),
-        None => "not found in PATH".to_string(),
+        None => "not found in TabRele bin dir or PATH".to_string(),
     }
 }
 
@@ -143,10 +189,10 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
     };
 
     // Warn if a competing raw `browse` MCP entry exists in OpenCode config (relay bypass risk).
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = user_home_dir() {
         for candidate in [
-            PathBuf::from(&home).join(".config/opencode/opencode.json"),
-            PathBuf::from(&home).join(".config/opencode/opencode.jsonc"),
+            home.join(".config").join("opencode").join("opencode.json"),
+            home.join(".config").join("opencode").join("opencode.jsonc"),
         ] {
             if candidate.exists()
                 && let Ok(text) = std::fs::read_to_string(&candidate)
@@ -160,9 +206,10 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         }
     }
 
-    let systemd_user = check_systemd_user(&mut warnings);
+    let systemd_user = check_service_manager(&mut warnings);
     check_orphan_processes(&mut warnings);
 
+    #[cfg(unix)]
     let cursor = if std::fs::metadata("/usr/bin/cursor").is_ok()
         || check_cmd("cursor", &["--version"]).is_some()
     {
@@ -171,29 +218,65 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         "not found".to_string()
     };
 
+    #[cfg(windows)]
+    let cursor = {
+        let local_cursor = std::env::var("LOCALAPPDATA").ok().map(|l| {
+            std::path::PathBuf::from(l)
+                .join("Programs")
+                .join("cursor")
+                .join("Cursor.exe")
+        });
+        if local_cursor.is_some_and(|p| p.is_file())
+            || check_cmd_any(&["cursor.cmd", "cursor.exe"], &["--version"]).is_some()
+        {
+            "installed".to_string()
+        } else {
+            "not found".to_string()
+        }
+    };
+
+    #[cfg(windows)]
+    let (opencode, codex, claude) = (
+        check_cmd_any(
+            &["opencode.exe", "opencode.cmd", "opencode"],
+            &["--version"],
+        )
+        .unwrap_or_else(|| "not found".to_string()),
+        check_cmd_any(&["codex.exe", "codex.cmd", "codex"], &["--version"])
+            .unwrap_or_else(|| "not found".to_string()),
+        check_cmd_any(&["claude.exe", "claude.cmd", "claude"], &["--version"])
+            .unwrap_or_else(|| "not found".to_string()),
+    );
+
+    #[cfg(not(windows))]
+    let (opencode, codex, claude) = (
+        check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        check_cmd("codex", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        check_cmd("claude", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+    );
+
     DoctorReport {
         tabrele_version: env!("CARGO_PKG_VERSION"),
         pinned_upstream: format!(
             "anomalyco/browse v{UPSTREAM_BROWSE_VERSION} ({})",
             &UPSTREAM_BROWSE_COMMIT[..12]
         ),
-        chrome: check_cmd("google-chrome", &["--version"])
-            .or_else(|| check_cmd("chromium", &["--version"]))
-            .unwrap_or_else(|| "not found".to_string()),
+        chrome: detect_chrome_version().unwrap_or_else(|| "not found".to_string()),
         systemd_user,
         upstream_browse: detect_upstream_browse(),
-        opencode: check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string()),
-        codex: check_cmd("codex", &["--version"]).unwrap_or_else(|| "not found".to_string()),
-        claude: check_cmd("claude", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        opencode,
+        codex,
+        claude,
         cursor,
         config_path: cfg_path.display().to_string(),
         config_valid,
-        daemon_socket_present: sock_path.exists(),
+        daemon_socket_present: is_ipc_endpoint_active(&sock_path),
         daemon_token_present: token_path.exists(),
         warnings,
     }
 }
 
+#[cfg(unix)]
 fn check_orphan_processes(warnings: &mut Vec<String>) {
     let Ok(out) = Command::new("ps").args(["-eo", "pid,args"]).output() else {
         return;
@@ -220,6 +303,40 @@ fn check_orphan_processes(warnings: &mut Vec<String>) {
     if browse_serve_count > 1 {
         warnings.push(format!(
             "Detected {browse_serve_count} `browse serve` processes; check for an un-owned standalone relay"
+        ));
+    }
+}
+
+#[cfg(windows)]
+fn check_orphan_processes(warnings: &mut Vec<String>) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let count_image = |image: &str| -> usize {
+        let Ok(out) = Command::new("tasklist")
+            .args(["/FI", &format!("IMAGENAME eq {image}"), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return 0;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let prefix = format!("\"{image}\"");
+        text.lines()
+            .filter(|l| l.trim_start().to_ascii_lowercase().starts_with(&prefix))
+            .count()
+    };
+
+    let tabreled_count = count_image("tabreled.exe");
+    let browse_count = count_image("browse.exe");
+    if tabreled_count > 1 {
+        warnings.push(format!(
+            "Detected {tabreled_count} running `tabreled.exe` processes; run `tabrele service restart` to consolidate"
+        ));
+    }
+    if browse_count > 1 {
+        warnings.push(format!(
+            "Detected {browse_count} `browse.exe` processes; check for an un-owned standalone relay"
         ));
     }
 }

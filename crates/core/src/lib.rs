@@ -14,9 +14,12 @@ pub use adapter::{
 pub use config::{DaemonConfig, TabReleConfig, UpstreamConfig};
 pub use error::{StructuredError, TabReleError};
 pub use ipc::{
-    DaemonClient, IpcRequest, IpcResponse, default_browse_xdg_root, default_config_path,
-    default_log_dir, default_socket_path, default_state_db_path, default_token_path,
+    DaemonClient, IpcRequest, IpcResponse, default_bin_dir, default_browse_xdg_root,
+    default_config_path, default_log_dir, default_socket_path, default_state_db_path,
+    default_token_path, is_ipc_endpoint_active, restrict_path_permissions, user_home_dir,
 };
+#[cfg(windows)]
+pub use ipc::{read_windows_pipe_name, windows_pipe_name_for_path};
 pub use profile::{
     BackoffPolicy, ConnectionState, ProfileAlias, ProfileMatch, ProfilePolicy, ProfileRecord,
     ProfileRegistry, ProfileResolutionOutcome, ProfileSpec, fold_diacritics,

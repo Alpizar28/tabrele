@@ -14,6 +14,7 @@ use tabrele_browser_adapters::{BrowseAdapter, BrowseAdapterConfig};
 use tabrele_core::{
     BrowserAdapter, DaemonClient, DomainRouter, ProfileAlias, ProfilePolicy, ProfileRegistry,
     TabReleConfig, default_config_path, default_log_dir, default_socket_path, default_token_path,
+    is_ipc_endpoint_active,
 };
 
 use crate::chrome::discover_chrome_profiles;
@@ -123,6 +124,7 @@ enum ShellArg {
     Bash,
     Zsh,
     Fish,
+    Powershell,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -303,8 +305,13 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 println!("TabRele Doctor (v{})", report.tabrele_version);
                 println!("Pinned upstream adapter target: {}", report.pinned_upstream);
+                let svc_label = if cfg!(windows) {
+                    "service (Windows)"
+                } else {
+                    "systemd --user"
+                };
                 println!("  - Chrome: {}", report.chrome);
-                println!("  - systemd --user: {}", report.systemd_user);
+                println!("  - {svc_label}: {}", report.systemd_user);
                 println!("  - upstream browse: {}", report.upstream_browse);
                 println!("  - opencode: {}", report.opencode);
                 println!("  - codex: {}", report.codex);
@@ -349,7 +356,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Profiles { action } => match action {
             ProfilesAction::List => {
-                if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
+                if sock_ref.is_some_and(is_ipc_endpoint_active)
+                    || is_ipc_endpoint_active(&default_socket_path())
+                {
                     let val = call_daemon(sock_ref, "profiles.list", json!({})).await?;
                     print_value(&val, cli.json)?;
                 } else {
@@ -437,7 +446,9 @@ async fn main() -> anyhow::Result<()> {
                 print_value(&val, cli.json)?;
             }
             ProfilesAction::Resolve { input } => {
-                if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
+                if sock_ref.is_some_and(is_ipc_endpoint_active)
+                    || is_ipc_endpoint_active(&default_socket_path())
+                {
                     let val = call_daemon(sock_ref, "profiles.resolve", json!({ "query": input }))
                         .await?;
                     print_value(&val, cli.json)?;
@@ -463,23 +474,24 @@ async fn main() -> anyhow::Result<()> {
             }
             ProfilesAction::Discover => {
                 let chrome_profiles = discover_chrome_profiles();
-                let live_browsers =
-                    if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
-                        let cfg = if cfg_path.exists() {
-                            load_config(&cfg_path)?
-                        } else {
-                            TabReleConfig::default()
-                        };
-                        let adapter = BrowseAdapter::new(BrowseAdapterConfig {
-                            relay_port: cfg.upstream.browse_relay_port,
-                            binary_path: cfg.upstream.browse_binary_path.clone(),
-                            auto_start: false,
-                            ..Default::default()
-                        });
-                        adapter.list_profiles().await.unwrap_or_default()
+                let live_browsers = if sock_ref.is_some_and(is_ipc_endpoint_active)
+                    || is_ipc_endpoint_active(&default_socket_path())
+                {
+                    let cfg = if cfg_path.exists() {
+                        load_config(&cfg_path)?
                     } else {
-                        Vec::new()
+                        TabReleConfig::default()
                     };
+                    let adapter = BrowseAdapter::new(BrowseAdapterConfig {
+                        relay_port: cfg.upstream.browse_relay_port,
+                        binary_path: cfg.upstream.browse_binary_path.clone(),
+                        auto_start: false,
+                        ..Default::default()
+                    });
+                    adapter.list_profiles().await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let out = json!({
                     "chrome_local_profiles": chrome_profiles,
                     "live_connected_browsers": live_browsers,
@@ -573,6 +585,7 @@ async fn main() -> anyhow::Result<()> {
                 ShellArg::Bash => Shell::Bash,
                 ShellArg::Zsh => Shell::Zsh,
                 ShellArg::Fish => Shell::Fish,
+                ShellArg::Powershell => Shell::PowerShell,
             };
             generate(s, &mut cmd, "tabrele", &mut std::io::stdout());
         }

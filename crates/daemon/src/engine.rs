@@ -1836,7 +1836,27 @@ fn read_process_rss_kb() -> Option<u64> {
         }
         None
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let pid = std::process::id();
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().next()?.trim();
+        // CSV format: "image","pid","session","session#","11,234 K" (or "11.234 KB" depending on locale)
+        let mem_field = line.rsplit(',').next()?.trim().trim_matches('"');
+        let digits: String = mem_field.chars().filter(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u64>().ok()
+    }
+    #[cfg(all(not(target_os = "linux"), not(windows)))]
     {
         None
     }

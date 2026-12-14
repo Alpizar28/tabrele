@@ -4,26 +4,27 @@ use std::time::Duration;
 
 use anyhow::Context;
 use rand::Rng;
-use tabrele_core::{BrowserAdapter, IpcRequest, IpcResponse, TabReleError, constant_time_eq};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tabrele_core::{
+    BrowserAdapter, IpcRequest, IpcResponse, TabReleError, constant_time_eq,
+    restrict_path_permissions,
+};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::sync::watch;
 use tracing::{error, warn};
 
 use crate::engine::OrchestrationEngine;
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
-/// Ensures a secure 32-byte hex Bearer token exists at `token_path` (`0600` file, `0700` dir).
+/// Ensures a secure 32-byte hex Bearer token exists at `token_path` (`0600`/user-only ACL file, `0700`/user-only ACL dir).
 pub fn ensure_auth_token(token_path: &Path) -> anyhow::Result<String> {
     if let Some(parent) = token_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
+        let _ = restrict_path_permissions(parent, true);
     }
 
     if token_path.exists() {
@@ -41,16 +42,13 @@ pub fn ensure_auth_token(token_path: &Path) -> anyhow::Result<String> {
     std::fs::write(token_path, format!("{hex}\n"))
         .with_context(|| format!("failed to write token {}", token_path.display()))?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(token_path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    restrict_path_permissions(token_path, false)?;
 
     Ok(hex)
 }
 
-/// Binds the local Unix Domain Socket (`0700` dir, `0600` socket) and serves requests until `stop`.
+/// Binds the local IPC endpoint (Unix Domain Socket on Unix; local-only Named Pipe + descriptor on Windows)
+/// and serves requests until `stop`.
 pub async fn serve_unix<A: BrowserAdapter + 'static>(
     socket_path: &Path,
     expected_token: String,
@@ -58,17 +56,69 @@ pub async fn serve_unix<A: BrowserAdapter + 'static>(
     engine: Arc<OrchestrationEngine<A>>,
     stop: impl std::future::Future<Output = ()>,
 ) -> anyhow::Result<()> {
+    serve_ipc_with_shutdown(
+        socket_path,
+        expected_token,
+        request_timeout,
+        engine,
+        stop,
+        None,
+    )
+    .await
+}
+
+/// Same as [`serve_unix`], with an optional `shutdown_tx` channel triggered by authenticated `daemon.shutdown` calls.
+pub async fn serve_ipc_with_shutdown<A: BrowserAdapter + 'static>(
+    socket_path: &Path,
+    expected_token: String,
+    request_timeout: Duration,
+    engine: Arc<OrchestrationEngine<A>>,
+    stop: impl std::future::Future<Output = ()>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+) -> anyhow::Result<()> {
     if let Some(parent) = socket_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
+        let _ = restrict_path_permissions(parent, true);
     }
 
+    #[cfg(unix)]
+    {
+        serve_unix_impl(
+            socket_path,
+            expected_token,
+            request_timeout,
+            engine,
+            stop,
+            shutdown_tx,
+        )
+        .await
+    }
+
+    #[cfg(windows)]
+    {
+        serve_windows_named_pipe(
+            socket_path,
+            expected_token,
+            request_timeout,
+            engine,
+            stop,
+            shutdown_tx,
+        )
+        .await
+    }
+}
+
+#[cfg(unix)]
+async fn serve_unix_impl<A: BrowserAdapter + 'static>(
+    socket_path: &Path,
+    expected_token: String,
+    request_timeout: Duration,
+    engine: Arc<OrchestrationEngine<A>>,
+    stop: impl std::future::Future<Output = ()>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+) -> anyhow::Result<()> {
     if socket_path.exists() {
         std::fs::remove_file(socket_path)
             .with_context(|| format!("failed to remove stale socket {}", socket_path.display()))?;
@@ -77,11 +127,7 @@ pub async fn serve_unix<A: BrowserAdapter + 'static>(
     let listener = UnixListener::bind(socket_path)
         .with_context(|| format!("failed to bind Unix socket {}", socket_path.display()))?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    restrict_path_permissions(socket_path, false)?;
 
     let expected = Arc::new(expected_token);
     tokio::pin!(stop);
@@ -96,8 +142,28 @@ pub async fn serve_unix<A: BrowserAdapter + 'static>(
                     Ok((stream, _)) => {
                         let eng = Arc::clone(&engine);
                         let tok = Arc::clone(&expected);
+                        let sd = shutdown_tx.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = handle_connection(stream, &tok, request_timeout, eng).await {
+                            #[cfg(target_os = "linux")]
+                            {
+                                match stream.peer_cred() {
+                                    Ok(cred) => {
+                                        let current_uid = unsafe_current_uid();
+                                        if cred.uid() != current_uid {
+                                            warn!(
+                                                uid = cred.uid(),
+                                                "rejected IPC connection from foreign UID"
+                                            );
+                                            return;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "failed to inspect peer_cred");
+                                        return;
+                                    }
+                                }
+                            }
+                            if let Err(err) = handle_connection(stream, &tok, request_timeout, eng, sd).await {
                                 warn!(error = %err, "IPC client connection error");
                             }
                         });
@@ -114,26 +180,95 @@ pub async fn serve_unix<A: BrowserAdapter + 'static>(
     Ok(())
 }
 
-async fn handle_connection<A: BrowserAdapter + 'static>(
-    stream: UnixStream,
-    expected_token: &str,
+#[cfg(windows)]
+async fn serve_windows_named_pipe<A: BrowserAdapter + 'static>(
+    socket_path: &Path,
+    expected_token: String,
     request_timeout: Duration,
     engine: Arc<OrchestrationEngine<A>>,
+    stop: impl std::future::Future<Output = ()>,
+    shutdown_tx: Option<watch::Sender<bool>>,
 ) -> anyhow::Result<()> {
-    // Enforce same-UID peer credential check on Linux.
-    #[cfg(target_os = "linux")]
-    {
-        let cred = stream.peer_cred()?;
-        let current_uid = unsafe_current_uid();
-        if cred.uid() != current_uid {
-            return Err(anyhow::anyhow!(
-                "rejected IPC connection from foreign UID {}",
-                cred.uid()
-            ));
+    use tabrele_core::windows_pipe_name_for_path;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let pipe_name = windows_pipe_name_for_path(socket_path);
+    let mut server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&pipe_name)
+        .with_context(|| {
+            format!(
+                "failed to create local Windows named pipe {pipe_name} for {}",
+                socket_path.display()
+            )
+        })?;
+
+    // Write local endpoint descriptor with user-only NTFS ACL so CLI/MCP and tests can discover it.
+    let descriptor = format!("pipe={pipe_name}\npid={}\n", std::process::id());
+    std::fs::write(socket_path, descriptor).with_context(|| {
+        format!(
+            "failed to write IPC endpoint descriptor {}",
+            socket_path.display()
+        )
+    })?;
+    let _ = restrict_path_permissions(socket_path, false);
+
+    let expected = Arc::new(expected_token);
+    tokio::pin!(stop);
+
+    loop {
+        tokio::select! {
+            _ = &mut stop => {
+                break;
+            }
+            connected = server.connect() => {
+                match connected {
+                    Ok(()) => {
+                        let connected_stream = server;
+                        server = match ServerOptions::new()
+                            .reject_remote_clients(true)
+                            .create(&pipe_name)
+                        {
+                            Ok(next) => next,
+                            Err(err) => {
+                                error!(error = %err, pipe = %pipe_name, "failed to create next named pipe instance");
+                                break;
+                            }
+                        };
+                        let eng = Arc::clone(&engine);
+                        let tok = Arc::clone(&expected);
+                        let sd = shutdown_tx.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) = handle_connection(connected_stream, &tok, request_timeout, eng, sd).await {
+                                warn!(error = %err, "IPC client connection error");
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        error!(error = %err, "Windows named pipe accept error");
+                    }
+                }
+            }
         }
     }
 
-    let (reader, mut writer) = stream.into_split();
+    let _ = std::fs::remove_file(socket_path);
+    Ok(())
+}
+
+async fn handle_connection<S, A>(
+    stream: S,
+    expected_token: &str,
+    request_timeout: Duration,
+    engine: Arc<OrchestrationEngine<A>>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    A: BrowserAdapter + 'static,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
     let n = buf_reader.read_line(&mut line).await?;
@@ -167,11 +302,15 @@ async fn handle_connection<A: BrowserAdapter + 'static>(
         }
     };
 
+    let mut trigger_shutdown = false;
     let response = if !constant_time_eq(req.token.as_bytes(), expected_token.as_bytes()) {
         IpcResponse::failure(
             &req.id,
             &TabReleError::Unauthorized("invalid daemon bearer token".to_string()),
         )
+    } else if req.method == "daemon.shutdown" {
+        trigger_shutdown = true;
+        IpcResponse::success(&req.id, serde_json::json!({ "shutting_down": true }))
     } else {
         match tokio::time::timeout(
             request_timeout,
@@ -197,6 +336,9 @@ async fn handle_connection<A: BrowserAdapter + 'static>(
     out.push('\n');
     writer.write_all(out.as_bytes()).await?;
     writer.flush().await?;
+    if trigger_shutdown && let Some(tx) = shutdown_tx {
+        let _ = tx.send(true);
+    }
     Ok(())
 }
 

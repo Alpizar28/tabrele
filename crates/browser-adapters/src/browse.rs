@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use tabrele_core::{
     ActionResult, AdapterHealth, AdapterProfile, AdapterTab, BackoffPolicy, BrowserAction,
     BrowserAdapter, ConnectionState, HandoffResult, OpenTabRequest, PageSnapshot, ScreenshotResult,
-    TabOwner, TabReleError, default_browse_xdg_root,
+    TabOwner, TabReleError, default_bin_dir, default_browse_xdg_root, restrict_path_permissions,
+    user_home_dir,
 };
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -94,8 +95,8 @@ impl BrowseRelaySupervisor {
         }
     }
 
-    /// Resolves the `browse` executable path from config, `TABRELE_BROWSE_BIN`, or PATH
-    /// (explicitly ignoring `/usr/bin/browse -> xdg-open`).
+    /// Resolves the `browse` executable path from config, `TABRELE_BROWSE_BIN`, TabRele bin dirs,
+    /// or Windows `PATH` (explicitly ignoring Debian/Ubuntu's `/usr/bin/browse -> xdg-open` on Unix).
     pub fn resolve_binary(&self) -> Option<PathBuf> {
         if let Some(p) = &self.config.binary_path
             && !p.is_empty()
@@ -113,15 +114,57 @@ impl BrowseRelaySupervisor {
                 return Some(pb);
             }
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let local_bin = PathBuf::from(home)
-                .join(".local")
-                .join("bin")
-                .join("browse");
+
+        let exe_name = if cfg!(windows) {
+            "browse.exe"
+        } else {
+            "browse"
+        };
+
+        let bin_dir_candidate = default_bin_dir().join(exe_name);
+        if bin_dir_candidate.is_file() {
+            return Some(bin_dir_candidate);
+        }
+
+        if let Some(home) = user_home_dir() {
+            let local_bin = home.join(".local").join("bin").join(exe_name);
             if local_bin.is_file() {
                 return Some(local_bin);
             }
         }
+
+        if let Ok(current_exe) = std::env::current_exe()
+            && let Some(dir) = current_exe.parent()
+        {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            if let Ok(local) = std::env::var("LOCALAPPDATA")
+                && !local.is_empty()
+            {
+                let prog = PathBuf::from(&local)
+                    .join("Programs")
+                    .join("browse")
+                    .join(exe_name);
+                if prog.is_file() {
+                    return Some(prog);
+                }
+            }
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let cand = dir.join(exe_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+
         None
     }
 
@@ -167,11 +210,7 @@ impl BrowseRelaySupervisor {
                 TabReleError::AdapterError(format!("failed to create {}: {e}", dir.display()))
             })?;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&xdg_root, std::fs::Permissions::from_mode(0o700));
-        }
+        let _ = restrict_path_permissions(&xdg_root, true);
 
         info!(
             binary = %bin.display(),
@@ -180,8 +219,8 @@ impl BrowseRelaySupervisor {
             "starting supervised anomalyco/browse relay"
         );
 
-        let child = Command::new(&bin)
-            .arg("serve")
+        let mut cmd = Command::new(&bin);
+        cmd.arg("serve")
             .env("XDG_CONFIG_HOME", &xdg_config)
             .env("XDG_DATA_HOME", &xdg_data)
             .env("XDG_STATE_HOME", &xdg_state)
@@ -191,14 +230,18 @@ impl BrowseRelaySupervisor {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                TabReleError::AdapterError(format!(
-                    "failed to spawn browse serve ({}): {e}",
-                    bin.display()
-                ))
-            })?;
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = cmd.spawn().map_err(|e| {
+            TabReleError::AdapterError(format!(
+                "failed to spawn browse serve ({}): {e}",
+                bin.display()
+            ))
+        })?;
 
         *guard = Some(child);
         drop(guard);
@@ -299,10 +342,15 @@ impl BrowseAdapter {
     /// against TabRele's dedicated relay port without knowing internal XDG paths.
     pub fn run_isolated_pair(&self, extra_args: &[String]) -> Result<(), TabReleError> {
         let bin = self.supervisor.resolve_binary().ok_or_else(|| {
-            TabReleError::AdapterError(
-                "upstream browse binary not found; install it to ~/.local/bin/browse or set TABRELE_BROWSE_BIN"
-                    .to_string(),
-            )
+            let expected = default_bin_dir().join(if cfg!(windows) {
+                "browse.exe"
+            } else {
+                "browse"
+            });
+            TabReleError::AdapterError(format!(
+                "upstream browse binary not found; install it to {} or set TABRELE_BROWSE_BIN",
+                expected.display()
+            ))
         })?;
         let xdg_root = self.config.effective_xdg_root();
         let xdg_config = xdg_root.join("config");
