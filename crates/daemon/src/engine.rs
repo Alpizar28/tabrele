@@ -1,0 +1,1222 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tabrele_core::{
+    AcquireOutcome, BrowserAction, BrowserAdapter, ConnectionState, DomainRouter, ManagedTab,
+    OpenTabRequest, ProfileAlias, ProfilePolicy, ProfileRecord, ProfileRegistry,
+    ProfileResolutionOutcome, ProfileSpec, TabOwner, TabPool, TabReleConfig, TabReleError,
+    TabState, extract_host, validate_navigation_url, wrap_untrusted_web_content,
+};
+use tokio::sync::Mutex;
+
+use crate::logging::RotatingFileWriter;
+use crate::store::StateStore;
+
+#[derive(Default)]
+struct RateLimiter {
+    windows: HashMap<String, VecDeque<u64>>,
+}
+
+impl RateLimiter {
+    fn check(
+        &mut self,
+        actor: &str,
+        now_secs: u64,
+        limit_per_min: u32,
+    ) -> Result<(), TabReleError> {
+        let q = self.windows.entry(actor.to_string()).or_default();
+        while let Some(&ts) = q.front() {
+            if now_secs.saturating_sub(ts) >= 60 {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        if q.len() >= limit_per_min as usize {
+            let oldest = q.front().copied().unwrap_or(now_secs);
+            let retry = 60u64.saturating_sub(now_secs.saturating_sub(oldest)).max(1);
+            return Err(TabReleError::RateLimited {
+                actor: actor.to_string(),
+                retry_after_secs: retry,
+            });
+        }
+        q.push_back(now_secs);
+        Ok(())
+    }
+}
+
+struct EngineState {
+    config: TabReleConfig,
+    config_path: Option<PathBuf>,
+    registry: ProfileRegistry,
+    router: DomainRouter,
+    pool: TabPool,
+    store: StateStore,
+    limiter: RateLimiter,
+}
+
+/// Core stateful orchestration engine shared by the UDS IPC server and background supervisors.
+pub struct OrchestrationEngine<A: BrowserAdapter> {
+    adapter: Arc<A>,
+    state: Mutex<EngineState>,
+    logger: Option<Arc<RotatingFileWriter>>,
+}
+
+impl<A: BrowserAdapter> OrchestrationEngine<A> {
+    pub fn new(
+        config: TabReleConfig,
+        config_path: Option<PathBuf>,
+        mut store: StateStore,
+        adapter: Arc<A>,
+        logger: Option<Arc<RotatingFileWriter>>,
+    ) -> anyhow::Result<Self> {
+        store.sync_config(&config)?;
+
+        let mut registry = ProfileRegistry::new(config.daemon.allow_offline_fallback);
+        for rec in store.load_profiles()? {
+            registry.register(rec.spec.clone());
+            let _ =
+                registry.set_connection(&rec.spec.alias, rec.connection, rec.last_seen_epoch_secs);
+            if rec.revoked {
+                let _ = registry.set_revoked(&rec.spec.alias, true);
+            }
+        }
+        for spec in &config.profiles {
+            registry.register(spec.clone());
+        }
+
+        let mut pool = TabPool::new(config.quotas);
+        for tab in store.load_tab_leases()? {
+            pool.upsert(tab);
+        }
+
+        let router = DomainRouter::new(config.routing.clone())?;
+
+        Ok(Self {
+            adapter,
+            state: Mutex::new(EngineState {
+                config,
+                config_path,
+                registry,
+                router,
+                pool,
+                store,
+                limiter: RateLimiter::default(),
+            }),
+            logger,
+        })
+    }
+
+    pub fn adapter(&self) -> &Arc<A> {
+        &self.adapter
+    }
+
+    fn log_line(&self, line: &str) {
+        if let Some(logger) = &self.logger {
+            let _ = logger.write_line(line);
+        }
+    }
+
+    /// Synchronizes live adapter profile connectivity and performs heartbeat checks.
+    pub async fn sync_adapter_state(&self) {
+        let now = now_epoch_secs();
+        let Ok(live_profiles) = self.adapter.list_profiles().await else {
+            // Missed heartbeat for currently connected profiles.
+            let mut st = self.state.lock().await;
+            let aliases: Vec<ProfileAlias> = st
+                .registry
+                .list()
+                .iter()
+                .filter(|r| r.connection == ConnectionState::Connected)
+                .map(|r| r.spec.alias.clone())
+                .collect();
+            for alias in aliases {
+                let _ = st.registry.record_missed_heartbeat(&alias, 3);
+                if let Some(rec) = st.registry.get(&alias).cloned() {
+                    let _ = st.store.upsert_profile_record(&rec);
+                }
+            }
+            return;
+        };
+
+        let mut st = self.state.lock().await;
+        let aliases: Vec<ProfileAlias> = st
+            .registry
+            .list()
+            .iter()
+            .map(|r| r.spec.alias.clone())
+            .collect();
+        for alias in aliases {
+            let Some(rec) = st.registry.get(&alias).cloned() else {
+                continue;
+            };
+            if rec.revoked {
+                continue;
+            }
+            let target_id = rec
+                .spec
+                .adapter_browser_id
+                .as_deref()
+                .unwrap_or(rec.spec.alias.as_str());
+            let matched = live_profiles
+                .iter()
+                .find(|lp| lp.browser_id == target_id || lp.browser_id == rec.spec.alias.as_str());
+            let next_conn = matched
+                .map(|lp| lp.connection)
+                .unwrap_or(ConnectionState::Disconnected);
+            let _ = st.registry.set_connection(&alias, next_conn, Some(now));
+            if let Some(updated) = st.registry.get(&alias).cloned() {
+                let _ = st.store.upsert_profile_record(&updated);
+            }
+        }
+    }
+
+    /// Reclaims idle non-dirty agent tabs and abandoned leases safely.
+    pub async fn reap_idle_and_abandoned(&self) -> usize {
+        let now = now_epoch_secs();
+        let candidates = {
+            let st = self.state.lock().await;
+            let mut ids = st.pool.collect_expired_idle_tabs(now);
+            for id in st.pool.collect_abandoned_leases(now) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+
+        let mut closed = 0usize;
+        for tab_id in candidates {
+            if self.adapter.close_tab(&tab_id).await.is_ok() {
+                let mut st = self.state.lock().await;
+                st.pool.remove(&tab_id);
+                let _ = st.store.remove_tab_lease(&tab_id);
+                let _ = st.store.record_audit(
+                    now,
+                    "tabreled",
+                    None,
+                    "tabs.reap",
+                    None,
+                    Some(&tab_id),
+                    "closed",
+                    "idle or abandoned lease cleanup",
+                );
+                closed += 1;
+            }
+        }
+        closed
+    }
+
+    /// Dispatches one authenticated IPC method call.
+    pub async fn handle_call(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, TabReleError> {
+        let now = now_epoch_secs();
+        {
+            let mut st = self.state.lock().await;
+            let limit = st.config.daemon.rate_limit_per_min;
+            st.limiter.check(agent_id, now, limit)?;
+            if let Some(sid) = session_id {
+                let _ = st.store.upsert_session(sid, agent_id, now, "active");
+            }
+        }
+
+        let res = match method {
+            "status" => self.op_status().await,
+            "diagnostics" => self.op_diagnostics().await,
+            "connections" => self.op_connections().await,
+            "profiles.list" => self.op_profiles_list().await,
+            "profiles.add" => self.op_profiles_add(agent_id, params, now).await,
+            "profiles.rename" => self.op_profiles_rename(agent_id, params, now).await,
+            "profiles.remove" => self.op_profiles_remove(agent_id, params, now).await,
+            "profiles.connect" => {
+                self.op_profiles_set_conn(agent_id, params, ConnectionState::Connected, now)
+                    .await
+            }
+            "profiles.disconnect" => {
+                self.op_profiles_set_conn(agent_id, params, ConnectionState::Disconnected, now)
+                    .await
+            }
+            "profiles.revoke" => self.op_profiles_revoke(agent_id, params, now).await,
+            "profiles.resolve" => self.op_profiles_resolve(params).await,
+            "tabs.list" => self.op_tabs_list(agent_id, params).await,
+            "tabs.open" => self.op_tabs_open(agent_id, session_id, params, now).await,
+            "tabs.release" => {
+                self.op_tabs_release(agent_id, session_id, params, now)
+                    .await
+            }
+            "tabs.cleanup" => self.op_tabs_cleanup(agent_id, params, now).await,
+            "tabs.inspect" => self.op_tabs_inspect(agent_id, params, now).await,
+            "tabs.act" => self.op_tabs_act(agent_id, session_id, params, now).await,
+            "tabs.screenshot" => self.op_tabs_screenshot(agent_id, params, now).await,
+            "tabs.handoff" => {
+                self.op_tabs_handoff(agent_id, session_id, params, now)
+                    .await
+            }
+            "sessions.list" => self.op_sessions_list().await,
+            "sessions.stop" => self.op_sessions_stop(agent_id, params, now).await,
+            _ => Err(TabReleError::ConfigInvalid(format!(
+                "unknown IPC method '{method}'"
+            ))),
+        };
+
+        let outcome = if res.is_ok() { "ok" } else { "err" };
+        self.log_line(&format!(
+            "epoch={now} actor={agent_id} method={method} outcome={outcome}"
+        ));
+        res
+    }
+
+    async fn op_status(&self) -> Result<Value, TabReleError> {
+        let health = self.adapter.health().await?;
+        let st = self.state.lock().await;
+        let connected = st
+            .registry
+            .list()
+            .iter()
+            .filter(|r| r.connection == ConnectionState::Connected && !r.revoked)
+            .count();
+        Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "adapter": health,
+            "profiles_total": st.registry.list().len(),
+            "profiles_connected": connected,
+            "preferred_default": st.registry.preferred_default().map(|a| a.as_str()),
+            "agent_tabs_open": st.pool.agent_tab_count(),
+            "quotas": st.pool.quotas(),
+        }))
+    }
+
+    async fn op_diagnostics(&self) -> Result<Value, TabReleError> {
+        let health = self.adapter.health().await?;
+        let st = self.state.lock().await;
+        let audits = st.store.recent_audits(20).unwrap_or_default();
+        let duplicates = st.pool.find_duplicates();
+        Ok(json!({
+            "adapter": health,
+            "duplicate_tabs": duplicates,
+            "recent_audits": audits,
+            "sessions": st.store.list_sessions().unwrap_or_default(),
+        }))
+    }
+
+    async fn op_connections(&self) -> Result<Value, TabReleError> {
+        self.sync_adapter_state().await;
+        let health = self.adapter.health().await?;
+        let st = self.state.lock().await;
+        let items: Vec<Value> = st
+            .registry
+            .list()
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "alias": r.spec.alias,
+                    "stable_id": r.spec.stable_id(),
+                    "display_name": r.spec.display_name,
+                    "connection": r.connection,
+                    "policy": r.spec.policy,
+                    "preferred": r.spec.preferred,
+                    "revoked": r.revoked,
+                    "last_seen_epoch_secs": r.last_seen_epoch_secs,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "adapter_reachable": health.reachable,
+            "connections": items,
+        }))
+    }
+
+    async fn op_profiles_list(&self) -> Result<Value, TabReleError> {
+        let st = self.state.lock().await;
+        let profiles: Vec<ProfileRecord> = st.registry.list().into_iter().cloned().collect();
+        Ok(json!({ "profiles": profiles }))
+    }
+
+    async fn op_profiles_add(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        #[derive(Deserialize)]
+        struct Input {
+            alias: String,
+            display_name: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            tags: Vec<String>,
+            #[serde(default)]
+            adapter_browser_id: Option<String>,
+            #[serde(default)]
+            policy: ProfilePolicy,
+            #[serde(default)]
+            preferred: bool,
+        }
+        let inp: Input = serde_json::from_value(params)
+            .map_err(|e| TabReleError::ConfigInvalid(e.to_string()))?;
+        let alias = ProfileAlias::new(inp.alias)?;
+        let spec = ProfileSpec {
+            id: uuid_v4_string(),
+            alias: alias.clone(),
+            display_name: inp.display_name,
+            description: inp.description,
+            tags: inp.tags,
+            adapter_browser_id: inp.adapter_browser_id,
+            policy: inp.policy,
+            preferred: inp.preferred,
+        };
+
+        let mut st = self.state.lock().await;
+        if st.registry.get(&alias).is_some() {
+            return Err(TabReleError::ProfileAlreadyExists(alias.to_string()));
+        }
+        st.registry.register(spec.clone());
+        st.config.profiles.push(spec);
+        let rec = st.registry.get(&alias).cloned().expect("just registered");
+        st.store
+            .upsert_profile_record(&rec)
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        persist_config_if_present(&st);
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "profiles.add",
+            Some(alias.as_str()),
+            None,
+            "ok",
+            "added profile",
+        );
+        Ok(json!({ "profile": rec }))
+    }
+
+    async fn op_profiles_rename(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let old = ProfileAlias::new(
+            params
+                .get("old_alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let new = ProfileAlias::new(
+            params
+                .get("new_alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let mut st = self.state.lock().await;
+        let rec = st.registry.rename_alias(&old, new.clone())?;
+        for p in &mut st.config.profiles {
+            if p.alias == old {
+                p.alias = new.clone();
+            }
+        }
+        for r in &mut st.config.routing {
+            if r.profile == old {
+                r.profile = new.clone();
+            }
+        }
+        st.router = DomainRouter::new(st.config.routing.clone())?;
+        st.store
+            .rename_profile_alias(old.as_str(), new.as_str())
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        persist_config_if_present(&st);
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "profiles.rename",
+            Some(new.as_str()),
+            None,
+            "ok",
+            &format!("renamed from {}", old),
+        );
+        Ok(json!({ "profile": rec }))
+    }
+
+    async fn op_profiles_remove(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let alias = ProfileAlias::new(
+            params
+                .get("alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let mut st = self.state.lock().await;
+        let removed = st.registry.remove(&alias)?;
+        st.config.profiles.retain(|p| p.alias != alias);
+        st.config.routing.retain(|r| r.profile != alias);
+        st.router = DomainRouter::new(st.config.routing.clone())?;
+        st.store
+            .delete_profile(alias.as_str())
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        persist_config_if_present(&st);
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "profiles.remove",
+            Some(alias.as_str()),
+            None,
+            "ok",
+            "removed profile",
+        );
+        Ok(json!({ "removed": removed.spec.alias }))
+    }
+
+    async fn op_profiles_set_conn(
+        &self,
+        actor: &str,
+        params: Value,
+        target_state: ConnectionState,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let alias = ProfileAlias::new(
+            params
+                .get("alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let mut st = self.state.lock().await;
+        st.registry
+            .set_connection(&alias, target_state, Some(now))?;
+        let rec = st.registry.get(&alias).cloned().expect("exists");
+        st.store
+            .upsert_profile_record(&rec)
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "profiles.connection",
+            Some(alias.as_str()),
+            None,
+            "ok",
+            &format!("state={target_state:?}"),
+        );
+        Ok(json!({ "profile": rec }))
+    }
+
+    async fn op_profiles_revoke(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let alias = ProfileAlias::new(
+            params
+                .get("alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let revoked = params
+            .get("revoked")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut st = self.state.lock().await;
+        st.registry.set_revoked(&alias, revoked)?;
+        let rec = st.registry.get(&alias).cloned().expect("exists");
+        st.store
+            .upsert_profile_record(&rec)
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "profiles.revoke",
+            Some(alias.as_str()),
+            None,
+            "ok",
+            &format!("revoked={revoked}"),
+        );
+        Ok(json!({ "profile": rec }))
+    }
+
+    async fn op_profiles_resolve(&self, params: Value) -> Result<Value, TabReleError> {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let st = self.state.lock().await;
+
+        if query.contains("://") || query.contains('.') {
+            let default = st.registry.preferred_default().cloned();
+            let decision = st.router.resolve(query, None, default.as_ref())?;
+            return Ok(json!({
+                "kind": "domain-route",
+                "decision": decision,
+            }));
+        }
+
+        let outcome = st.registry.resolve_deterministic(query);
+        match outcome {
+            ProfileResolutionOutcome::Ambiguous { query, candidates } => {
+                Err(TabReleError::ProfileAmbiguous {
+                    query,
+                    candidates: candidates
+                        .into_iter()
+                        .map(|c| c.alias.to_string())
+                        .collect(),
+                })
+            }
+            other => Ok(json!({ "kind": "natural-language", "outcome": other })),
+        }
+    }
+
+    async fn op_tabs_list(&self, agent_id: &str, params: Value) -> Result<Value, TabReleError> {
+        let limit = params
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .min(100) as usize;
+        let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let include_all = params
+            .get("all_internal")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && agent_id == "cli-admin";
+
+        let st = self.state.lock().await;
+        let tabs: Vec<ManagedTab> = if include_all {
+            st.pool.list().into_iter().cloned().collect()
+        } else {
+            st.pool
+                .list_for_agent(agent_id)
+                .into_iter()
+                .cloned()
+                .collect()
+        };
+        let total = tabs.len();
+        let page: Vec<ManagedTab> = tabs.into_iter().skip(offset).take(limit).collect();
+        Ok(json!({
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "tabs": page,
+        }))
+    }
+
+    async fn op_tabs_open(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let raw_url = params
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("about:blank");
+        let parsed_url = if raw_url == "about:blank" {
+            None
+        } else {
+            Some(validate_navigation_url(raw_url)?)
+        };
+        let target_url = parsed_url
+            .as_ref()
+            .map(|u| u.as_str().to_string())
+            .unwrap_or_else(|| "https://example.com".to_string());
+
+        let explicit_alias = params
+            .get("profile")
+            .and_then(Value::as_str)
+            .map(ProfileAlias::new)
+            .transpose()?;
+
+        let (selected_alias, browser_id, policy, group_label, outcome, open_in_bg) = {
+            let mut st = self.state.lock().await;
+
+            // Resolve profile deterministically without silent cross-profile fallback!
+            let resolved_alias = if let Some(explicit) = explicit_alias {
+                let rec = st.registry.resolve_explicit(&explicit)?;
+                rec.spec.alias.clone()
+            } else {
+                let pref = st.registry.preferred_default().cloned();
+                let route = st.router.resolve(&target_url, None, pref.as_ref())?;
+                let rec = st.registry.resolve_explicit(&route.profile)?;
+                rec.spec.alias.clone()
+            };
+
+            let rec = st
+                .registry
+                .get(&resolved_alias)
+                .cloned()
+                .ok_or_else(|| TabReleError::ProfileNotFound(resolved_alias.to_string()))?;
+            let browser_id = rec
+                .spec
+                .adapter_browser_id
+                .clone()
+                .unwrap_or_else(|| rec.spec.alias.to_string());
+            let group_label = st.pool.group_label_for(agent_id, session_id);
+            let open_in_bg = st.pool.quotas().open_in_background;
+            let outcome =
+                st.pool
+                    .plan_acquire(agent_id, session_id, &resolved_alias, &target_url, now)?;
+            (
+                resolved_alias,
+                browser_id,
+                rec.spec.policy,
+                group_label,
+                outcome,
+                open_in_bg,
+            )
+        };
+
+        match outcome {
+            AcquireOutcome::Reused { tab_id } => {
+                let navigated =
+                    retry_transient(|| self.adapter.navigate(&tab_id, &target_url)).await?;
+                let mut st = self.state.lock().await;
+                if let Some(tab) = st.pool.get_mut(&tab_id) {
+                    tab.url = navigated.url.clone();
+                    tab.origin = extract_host(&navigated.url);
+                    tab.title = navigated.title.clone();
+                    tab.state = TabState::Idle;
+                    tab.last_used_epoch_secs = now;
+                    let snapshot = tab.clone();
+                    let _ = st.store.upsert_tab_lease(&snapshot);
+                }
+                let _ = st.store.record_audit(
+                    now,
+                    agent_id,
+                    session_id,
+                    "tabs.open",
+                    Some(selected_alias.as_str()),
+                    Some(&tab_id),
+                    "reused",
+                    &target_url,
+                );
+                Ok(json!({
+                    "tab_id": tab_id,
+                    "profile": selected_alias,
+                    "url": target_url,
+                    "reused": true,
+                }))
+            }
+            AcquireOutcome::OpenNew { evicted_tab_ids } => {
+                for victim in &evicted_tab_ids {
+                    let _ = self.adapter.close_tab(victim).await;
+                    let mut st = self.state.lock().await;
+                    let _ = st.store.remove_tab_lease(victim);
+                }
+
+                let opened = retry_transient(|| {
+                    self.adapter.open_tab(OpenTabRequest {
+                        browser_id: browser_id.clone(),
+                        url: target_url.clone(),
+                        background: open_in_bg,
+                        group_label: group_label.clone(),
+                        read_only: policy == ProfilePolicy::ReadOnly,
+                    })
+                })
+                .await?;
+
+                let mut st = self.state.lock().await;
+                let lease_ttl = st.pool.quotas().lease_ttl_secs;
+                let managed = ManagedTab {
+                    id: opened.tab_id.clone(),
+                    profile: selected_alias.clone(),
+                    url: opened.url.clone(),
+                    origin: extract_host(&opened.url),
+                    title: opened.title.clone(),
+                    owner: TabOwner::Agent {
+                        agent_id: agent_id.to_string(),
+                        session_id: session_id.map(str::to_string),
+                    },
+                    state: TabState::Idle,
+                    pinned_keep_open: false,
+                    form_dirty: false,
+                    pending_operation: false,
+                    group_label,
+                    lease_expires_epoch_secs: Some(now.saturating_add(lease_ttl)),
+                    last_used_epoch_secs: now,
+                };
+                st.pool.upsert(managed.clone());
+                let _ = st.store.upsert_tab_lease(&managed);
+                let _ = st.store.record_audit(
+                    now,
+                    agent_id,
+                    session_id,
+                    "tabs.open",
+                    Some(selected_alias.as_str()),
+                    Some(&managed.id),
+                    "opened",
+                    &target_url,
+                );
+                Ok(json!({
+                    "tab_id": managed.id,
+                    "profile": selected_alias,
+                    "url": managed.url,
+                    "reused": false,
+                    "evicted_tabs": evicted_tab_ids,
+                }))
+            }
+        }
+    }
+
+    async fn op_tabs_release(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let tab_id = params
+            .get("tab_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?;
+        let close = params.get("close").and_then(Value::as_bool).unwrap_or(true);
+
+        let (owner_kind, form_dirty) = {
+            let st = self.state.lock().await;
+            let tab = st
+                .pool
+                .get(tab_id)
+                .ok_or_else(|| TabReleError::TabNotFound(tab_id.to_string()))?;
+            if close {
+                st.pool.authorize_close(agent_id, tab_id)?;
+                if tab.form_dirty {
+                    return Err(TabReleError::TabDirtyProtected {
+                        tab_id: tab_id.to_string(),
+                    });
+                }
+            } else {
+                st.pool.authorize_use(agent_id, tab_id)?;
+            }
+            (tab.owner.clone(), tab.form_dirty)
+        };
+
+        if matches!(owner_kind, TabOwner::UserLent) {
+            self.adapter.release_lent_tab(tab_id).await?;
+            let mut st = self.state.lock().await;
+            st.pool.remove(tab_id);
+            let _ = st.store.remove_tab_lease(tab_id);
+            return Ok(json!({ "tab_id": tab_id, "status": "lent-tab-returned" }));
+        }
+
+        if close {
+            self.adapter.close_tab(tab_id).await?;
+            let mut st = self.state.lock().await;
+            st.pool.remove(tab_id);
+            let _ = st.store.remove_tab_lease(tab_id);
+            let _ = st.store.record_audit(
+                now,
+                agent_id,
+                session_id,
+                "tabs.close",
+                None,
+                Some(tab_id),
+                "ok",
+                "closed by owner agent",
+            );
+            Ok(json!({ "tab_id": tab_id, "status": "closed" }))
+        } else {
+            let mut st = self.state.lock().await;
+            st.pool.mark_idle(tab_id, now, Some(form_dirty));
+            if let Some(tab) = st.pool.get(tab_id).cloned() {
+                let _ = st.store.upsert_tab_lease(&tab);
+            }
+            Ok(json!({ "tab_id": tab_id, "status": "released-to-pool" }))
+        }
+    }
+
+    async fn op_tabs_cleanup(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let force_idle_all = params
+            .get("all_idle")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let candidates: Vec<String> = {
+            let st = self.state.lock().await;
+            if force_idle_all {
+                st.pool
+                    .list()
+                    .into_iter()
+                    .filter(|t| {
+                        matches!(t.owner, TabOwner::Agent { .. })
+                            && t.state == TabState::Idle
+                            && !t.form_dirty
+                            && !t.pinned_keep_open
+                            && !t.pending_operation
+                    })
+                    .map(|t| t.id.clone())
+                    .collect()
+            } else {
+                st.pool.collect_expired_idle_tabs(now)
+            }
+        };
+
+        let mut closed = Vec::new();
+        for id in candidates {
+            if self.adapter.close_tab(&id).await.is_ok() {
+                let mut st = self.state.lock().await;
+                st.pool.remove(&id);
+                let _ = st.store.remove_tab_lease(&id);
+                closed.push(id);
+            }
+        }
+        let mut st = self.state.lock().await;
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            None,
+            "tabs.cleanup",
+            None,
+            None,
+            "ok",
+            &format!("closed {} idle tabs", closed.len()),
+        );
+        Ok(json!({ "closed_tabs": closed }))
+    }
+
+    async fn op_tabs_inspect(
+        &self,
+        agent_id: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let tab_id = params
+            .get("tab_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?;
+        let max_items = params
+            .get("max_items")
+            .and_then(Value::as_u64)
+            .unwrap_or(60)
+            .min(200) as usize;
+
+        let max_bytes = {
+            let mut st = self.state.lock().await;
+            st.pool.authorize_use(agent_id, tab_id)?;
+            if let Some(tab) = st.pool.get_mut(tab_id) {
+                tab.pending_operation = true;
+            }
+            st.config.daemon.max_response_bytes
+        };
+
+        let snap_res = retry_transient(|| self.adapter.snapshot(tab_id, max_items)).await;
+        {
+            let mut st = self.state.lock().await;
+            st.pool.mark_idle(tab_id, now, None);
+        }
+        let snap = snap_res?;
+        let (safe_outline, truncated) = wrap_untrusted_web_content(&snap.outline, max_bytes);
+
+        Ok(json!({
+            "tab_id": snap.tab_id,
+            "url": snap.url,
+            "title": snap.title,
+            "truncated": truncated,
+            "outline": safe_outline,
+        }))
+    }
+
+    async fn op_tabs_act(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let tab_id = params
+            .get("tab_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?
+            .to_string();
+
+        if let Some(nav_url) = params.get("navigate_url").and_then(Value::as_str) {
+            let validated = validate_navigation_url(nav_url)?;
+            let policy = {
+                let mut st = self.state.lock().await;
+                st.pool.authorize_use(agent_id, &tab_id)?;
+                let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
+                let pol = st
+                    .registry
+                    .get(&profile_alias)
+                    .map(|r| r.spec.policy)
+                    .unwrap_or(ProfilePolicy::Allow);
+                if pol == ProfilePolicy::ReadOnly {
+                    return Err(TabReleError::PolicyBlocked {
+                        profile: profile_alias.to_string(),
+                        action: "navigate".to_string(),
+                        policy: "read-only".to_string(),
+                    });
+                }
+                if let Some(t) = st.pool.get_mut(&tab_id) {
+                    t.pending_operation = true;
+                }
+                pol
+            };
+            let _ = policy;
+            let nav_res =
+                retry_transient(|| self.adapter.navigate(&tab_id, validated.as_str())).await;
+            let mut st = self.state.lock().await;
+            st.pool.mark_idle(&tab_id, now, None);
+            let tab = nav_res?;
+            if let Some(managed) = st.pool.get_mut(&tab_id) {
+                managed.url = tab.url.clone();
+                managed.origin = extract_host(&tab.url);
+                managed.title = tab.title.clone();
+                let snap = managed.clone();
+                let _ = st.store.upsert_tab_lease(&snap);
+            }
+            return Ok(json!({
+                "tab_id": tab_id,
+                "action": "navigate",
+                "url": tab.url,
+            }));
+        }
+
+        let action: BrowserAction = serde_json::from_value(
+            params
+                .get("action")
+                .cloned()
+                .ok_or_else(|| TabReleError::ConfigInvalid("action is required".to_string()))?,
+        )
+        .map_err(|e| TabReleError::ConfigInvalid(format!("invalid action payload: {e}")))?;
+
+        {
+            let mut st = self.state.lock().await;
+            st.pool.authorize_use(agent_id, &tab_id)?;
+            let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
+            let policy = st
+                .registry
+                .get(&profile_alias)
+                .map(|r| r.spec.policy)
+                .unwrap_or(ProfilePolicy::Allow);
+            if action.is_mutating() {
+                match policy {
+                    ProfilePolicy::Deny => {
+                        return Err(TabReleError::ProfileDenied(profile_alias.to_string()));
+                    }
+                    ProfilePolicy::ReadOnly => {
+                        return Err(TabReleError::PolicyBlocked {
+                            profile: profile_alias.to_string(),
+                            action: action.kind_name().to_string(),
+                            policy: "read-only".to_string(),
+                        });
+                    }
+                    ProfilePolicy::Confirm => {
+                        return Err(TabReleError::ConfirmationRequired {
+                            profile: profile_alias.to_string(),
+                            action: action.kind_name().to_string(),
+                            reason: "profile policy=confirm requires human approval".to_string(),
+                        });
+                    }
+                    ProfilePolicy::Allow => {}
+                }
+            }
+            if let Some(t) = st.pool.get_mut(&tab_id) {
+                t.pending_operation = true;
+            }
+        }
+
+        let marks_dirty = action.marks_form_dirty();
+        let act_res = retry_transient(|| self.adapter.act(&tab_id, action.clone())).await;
+
+        let mut st = self.state.lock().await;
+        st.pool
+            .mark_idle(&tab_id, now, if marks_dirty { Some(true) } else { None });
+        if let Some(managed) = st.pool.get(&tab_id).cloned() {
+            let _ = st.store.upsert_tab_lease(&managed);
+        }
+        let outcome = act_res?;
+        let _ = st.store.record_audit(
+            now,
+            agent_id,
+            session_id,
+            "tabs.act",
+            None,
+            Some(&tab_id),
+            "ok",
+            &outcome.action,
+        );
+        Ok(serde_json::to_value(outcome).unwrap_or_default())
+    }
+
+    async fn op_tabs_screenshot(
+        &self,
+        agent_id: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let tab_id = params
+            .get("tab_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?;
+        let full_page = params
+            .get("full_page")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        {
+            let mut st = self.state.lock().await;
+            st.pool.authorize_use(agent_id, tab_id)?;
+            if let Some(t) = st.pool.get_mut(tab_id) {
+                t.pending_operation = true;
+            }
+        }
+        let shot = self.adapter.screenshot(tab_id, full_page).await;
+        let mut st = self.state.lock().await;
+        st.pool.mark_idle(tab_id, now, None);
+        let shot = shot?;
+        Ok(serde_json::to_value(shot).unwrap_or_default())
+    }
+
+    async fn op_tabs_handoff(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let tab_id = params
+            .get("tab_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?;
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("Human intervention requested");
+        {
+            let st = self.state.lock().await;
+            st.pool.authorize_use(agent_id, tab_id)?;
+        }
+        let res = self.adapter.handoff(tab_id, reason).await?;
+        let mut st = self.state.lock().await;
+        if let Some(tab) = st.pool.get_mut(tab_id) {
+            tab.state = TabState::WaitingHandoff {
+                reason: reason.to_string(),
+            };
+            let snap = tab.clone();
+            let _ = st.store.upsert_tab_lease(&snap);
+        }
+        let _ = st.store.record_audit(
+            now,
+            agent_id,
+            session_id,
+            "tabs.handoff",
+            None,
+            Some(tab_id),
+            "waiting-human",
+            reason,
+        );
+        Ok(serde_json::to_value(res).unwrap_or_default())
+    }
+
+    async fn op_sessions_list(&self) -> Result<Value, TabReleError> {
+        let st = self.state.lock().await;
+        let sessions = st
+            .store
+            .list_sessions()
+            .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+        Ok(json!({ "sessions": sessions }))
+    }
+
+    async fn op_sessions_stop(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let sid = params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TabReleError::ConfigInvalid("session_id is required".to_string()))?;
+
+        let tab_ids: Vec<String> = {
+            let st = self.state.lock().await;
+            st.pool
+                .list()
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        &t.owner,
+                        TabOwner::Agent { session_id: Some(s), .. } if s == sid
+                    ) && !t.form_dirty
+                        && !t.pinned_keep_open
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        };
+
+        let mut closed = Vec::new();
+        for id in tab_ids {
+            if self.adapter.close_tab(&id).await.is_ok() {
+                let mut st = self.state.lock().await;
+                st.pool.remove(&id);
+                let _ = st.store.remove_tab_lease(&id);
+                closed.push(id);
+            }
+        }
+        let mut st = self.state.lock().await;
+        let _ = st.store.upsert_session(sid, actor, now, "stopped");
+        let _ = st.store.record_audit(
+            now,
+            actor,
+            Some(sid),
+            "sessions.stop",
+            None,
+            None,
+            "ok",
+            &format!("closed {} session tab(s)", closed.len()),
+        );
+        Ok(json!({ "session_id": sid, "closed_tabs": closed }))
+    }
+}
+
+async fn retry_transient<F, Fut, T>(mut op: F) -> Result<T, TabReleError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, TabReleError>>,
+{
+    match op().await {
+        Ok(v) => Ok(v),
+        Err(err) if err.retryable() => {
+            tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+            op().await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn persist_config_if_present(st: &EngineState) {
+    if let Some(path) = &st.config_path
+        && let Ok(toml_str) = st.config.to_toml_pretty()
+    {
+        let _ = std::fs::write(path, toml_str);
+    }
+}
+
+fn uuid_v4_string() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
