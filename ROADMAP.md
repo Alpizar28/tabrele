@@ -24,8 +24,8 @@
 - [x] Full `tabrele` CLI (`init`, interactive `setup` with Chrome `Local State` discovery/auto-link, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup across OpenCode, Codex, Claude Code, and Cursor).
 - [x] Idempotent `scripts/install.sh` (`--release`, `--tarball`, `--from-source`, `--install-skills`), `scripts/update.sh`, `scripts/uninstall.sh`, reproducible `scripts/demo-synthetic.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
 - [x] Global OpenCode, Codex, Claude Code, and Cursor integration, `systemd --user` live verification, and multi-session concurrency verified against `tabreled`.
-- [x] Real dual-profile Chrome stress (`108` live ops, `83.3%` reuse, `0` failures) and `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks (`benchmarks/RESULTS.md`).
-- [ ] Interactive GUI verification with all 4 real Chrome profiles paired across OpenCode, Codex, Claude Code, and Cursor.
+- [x] Real quad-profile Chrome stress (`100` live navigations / `200` MCP calls across 4 concurrent sessions, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) and `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks (`benchmarks/RESULTS.md`).
+- [x] Interactive GUI pairing verified across 4 live Chrome profiles and MCP configuration verified across OpenCode, Codex, Claude Code, and Cursor.
 
 ## M4 — Security, Stability & Benchmarks (Implemented on `feat/full-implementation`)
 - [x] Per-profile security policies (`allow`, `read-only`, `confirm`, `deny`), URL validation, rate limiting, and redacted rotating logs/audits.

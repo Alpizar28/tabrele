@@ -53,18 +53,18 @@ Identical 3-page workflow against the exact same ephemeral localhost HTTP fixtur
 
 ---
 
-## 3. Live Dual-Profile Real Chrome Stress (`./scripts/stress-live-chrome.py`)
+## 3. Live Quad-Profile Real Chrome Stress (`./scripts/stress-live-chrome.py`)
 
-Measured against two live connected Chrome profiles simultaneously across 3 concurrent MCP sessions (`stress-worker-0..2`) hitting a local HTTP fixture:
+Measured against all **four live connected Chrome profiles** simultaneously across **4 concurrent MCP sessions** (`stress-worker-0..3`) hitting an ephemeral local HTTP fixture (`100` navigations + `100` inspect calls = `200` concurrent MCP calls):
 
-- **Workload:** `108` non-destructive `open` / `inspect` / `release(pool)` operations alternating across both live Chrome profiles + active form (`fill`) protection + SPA navigation reset + foreign `force=true` denial.
-- **Wall-clock time:** `3,986.2 ms` (`~4.0 s`)
-- **Tab reuse:** `30` reused out of `36` opens (**`83.3%` reuse**)
+- **Form / Ownership Regression Gate:** `FORM_DIRTY_SPA_AND_OWNED_FORCE_CLOSE_PASSED` (active form close protection, cross-session `force=true` denial, document navigation `form_dirty` reset, and owner `force=true` close against live Chrome + `BrowseAdapter`).
+- **Workload:** `100` navigations (`200` total MCP calls) alternating across all `4` real Chrome profiles.
+- **Wall-clock time:** `9,076.2 ms` (`~9.1 s`)
+- **Tab reuse:** `92` reused out of `100` opens (**`92.0%` reuse**)
 - **Failures / Success rate:** `0` failures (**`100.0%` success**)
-- **Operation latency (`p50` / `p95`):** `97.21 ms` / `283.43 ms` (full Chrome MV3 extension round-trip)
+- **Operation latency (`p50` / `p95`):** `164.61 ms` / `391.22 ms` (full Chrome MV3 extension round-trip across 4 concurrent profiles)
 - **Daemon restart recovery (`tabrele service restart`):**
-  - Immediate `connections` check / fast extension reconnect: `~645 ms`
-  - Passive `status` polling up to background 15s sync interval: `<= 15.7 s` (`2/2` profiles restored automatically)
+  - Full `4/4` connected Chrome profile restoration verified in **`657.2 ms`** (`DAEMON_RESTART_RECOVERY: recovered_ms=657.2 connected=4`).
 
 ---
 
@@ -92,4 +92,4 @@ Captured via `tabrele status --json` and `ps` on Linux desktop during normal ope
 ## 6. Transparent Limitations
 
 - **Playwright MCP vs Browse/TabRele conditions:** Playwright MCP spawns an ephemeral headless Chromium instance without access to user Chrome profiles or authenticated cookies, whereas Browse Direct and TabRele orchestrate real desktop Chrome profiles via the MV3 extension over WebSockets + CDP.
-- **2 of 4 real user Chrome profiles connected so far:** Live real-Chrome runs executed against 2 paired real profiles simultaneously; full 4-profile simultaneous real-Chrome execution mirrors the verified 4-profile `MockAdapter` stress suite once the remaining 2 Chrome profiles are paired via `tabrele setup --pair-only --open-store`.
+- **Local fixture workload:** Live 4-profile stress and apples-to-apples comparisons run against ephemeral loopback HTTP fixtures for reproducibility and safety without automating live production or financial accounts.

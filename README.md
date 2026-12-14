@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14B8A6.svg" alt="MIT License"></a>
   <a href="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml"><img src="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/rust-1.89%2B-F8FAFC?labelColor=111317" alt="Rust 1.89+">
-  <img src="https://img.shields.io/badge/release-v0.1.0--rc.1%20Candidate-2DD4BF?labelColor=111317" alt="v0.1.0-rc.1 Candidate">
+  <img src="https://img.shields.io/badge/release-v0.1.0--rc.1%20Prerelease-2DD4BF?labelColor=111317" alt="v0.1.0-rc.1 Prerelease">
 </p>
 
 # TabRele
@@ -88,9 +88,8 @@ Update safely (`./scripts/update.sh`) or uninstall cleanly (`./scripts/uninstall
 | **M3:** Compact 12-Tool MCP Server (`tabrele-mcp`) | **Implemented** | `rmcp` stdio server with 12 strict-schema tools (`9,185 B`), compound `inspect=true` on `tabrele_open` and `tabrele_act`, structured error hints, optional explicit `force` close, and 3-strike retry-loop guard. |
 | **M3:** Full CLI, Interactive Setup, Updater & Installers | **Implemented** | `tabrele` CLI (`init`, `setup` with Chrome `Local State` discovery & recovery menu, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, opt-in `mcp-configure` for OpenCode/Codex/Claude Code/Cursor) + `scripts/install.sh`, `scripts/update.sh`, `scripts/uninstall.sh`. |
 | **M4:** Local IPC Security, Policies & Auditing | **Implemented** | `0600` Unix socket + Linux `SO_PEERCRED` UID check + `0600` Bearer token, `http(s)`-only URLs, `allow`/`read-only`/`confirm`/`deny` policies, rate limiting, rotating redacted logs, untrusted web content wrappers, and ADR-0004 relay isolation. |
-| **Live Dual-Profile Real Chrome Stress & Benchmarks** | **Verified (2 profiles)** | Verified across 2 real Chrome profiles (`108` concurrent ops, `83.3%` reuse, `0` failures, `645 ms` daemon restart recovery) + real `tiktoken` (`o200k_base` / `cl100k_base`) benchmarks ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
-| **Quad-Profile Live Chrome GUI Validation** | **Pending Remaining Pairing** | Interactive GUI extension pairing verified on 2/4 profiles (`MockAdapter` 4-profile stress verified); final 2 live Chrome profiles await one-shot `tabrele setup --pair-only --open-store`. |
-| **M5:** Public GitHub Release Artifacts (`v0.1.0-rc.1`) | **Release Candidate** | Automated Linux `x86_64` tarball + `SHA256SUMS` workflow ready (`.github/workflows/release.yml`); `v0.1.0` stable awaits final multi-profile field soak. |
+| **Live Quad-Profile Real Chrome Stress & Benchmarks** | **Verified (4 profiles)** | Verified across 4 simultaneous real Chrome profiles (`100` navigations / `200` MCP calls, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) + real `tiktoken` (`o200k_base` / `cl100k_base`) benchmarks ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
+| **M5:** Public GitHub Release Artifacts (`v0.1.0-rc.1`) | **Published Prerelease** | Experimental Linux `x86_64` tarball + `SHA256SUMS` prerelease (`v0.1.0-rc.1`) via `.github/workflows/release.yml`; `v0.1.0` stable awaits broader multi-user soak. |
 
 ---
 
@@ -139,8 +138,8 @@ Measured directly on Ubuntu 24.04 `x86_64` (`rustc 1.100.1`) with **`tiktoken` (
 | **TabRele Standard (`open` + `inspect` x3)** | `6` | `1` / `2` reuses | `2,567 + 1,388 = 3,955` | `3,942` |
 | **TabRele Compound (`open(inspect=true)` x3)** | **`3` (`-50%`)** | **`1` / `2` reuses** | **`2,567 + 1,049 = 3,616` (`-46.2%`)** | **`3,609` (`-46.0%`)** |
 
-- **Live dual-profile Chrome stress (3 concurrent sessions):** `108` ops in `3,986 ms` (**`83.3%` tab reuse**, **`100.0%` success**, `p50=97.21 ms` / `p95=283.43 ms`).
-- **Daemon footprint:** `~8.9 MiB` `tabreled` + `~12.0 MiB` `browse serve` + `~2.2–6.9 MiB` `tabrele-mcp` worker (vs `+945 MiB` RSS peak delta when Playwright spawns a fresh headless Chromium tree).
+- **Live quad-profile Chrome stress (4 concurrent sessions):** `100` navigations / `200` MCP calls in `9,076 ms` (**`92.0%` tab reuse**, **`100.0%` success**, `p50=164.61 ms` / `p95=391.22 ms`, **`657.2 ms`** daemon restart recovery across `4/4` profiles).
+- **Daemon footprint:** `~8.0–9.2 MiB` `tabreled` + `~12.0 MiB` `browse serve` + `~2.2–6.9 MiB` `tabrele-mcp` worker (vs `+945 MiB` RSS peak delta when Playwright spawns a fresh headless Chromium tree).
 - **Microbenchmarks (Criterion):** `3.03 µs` domain routing (`50` rules), `59.89 µs` tab acquire (`200` tabs).
 
 ---
@@ -149,8 +148,7 @@ Measured directly on Ubuntu 24.04 `x86_64` (`rustc 1.100.1`) with **`tiktoken` (
 
 - **Upstream dependency:** Live Chrome mode requires `anomalyco/browse v0.4.0` installed locally (`~/.local/bin/browse`) and the Browse Chrome Web Store extension installed once per Chrome profile.
 - **Same-origin / single-user trust model:** Per [ADR-0004](docs/adr/0004-relay-isolation-and-ipc-security.md), TabRele isolates its relay inside `0700` XDG directories, but any process running under the *same OS user* can bypass TabRele if it reads the relay token directly.
-- **Live Chrome profile validation scope:** `2` paired real Chrome profiles ran the live 108-op stress test; `4`-profile concurrent stress is currently verified via `MockAdapter` and awaits pairing the remaining `2` real desktop profiles.
-- **Linux first:** macOS and Windows service/IPC wrappers are tracked under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) for M6.
+- **Experimental RC scope:** Built for single-workstation Linux `x86_64` (`Ubuntu` + `systemd --user`) using local loopback fixtures for stress/benchmarks; macOS and Windows support are tracked under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) for M6.
 
 ---
 

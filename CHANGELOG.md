@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Added optional compound `inspect=true` (`max_items`) on `tabrele_open` and `tabrele_act` without adding extra tools, cutting the 3-page navigation+inspection benchmark from 6/9 MCP calls to **3 MCP calls** (`-50%`).
   - Extended `tabrele mcp-configure` and `tabrele doctor` for all 4 major MCP clients (`opencode`, `codex`, `claude`, `cursor`) with timestamped `.bak` backups and read-only orphan daemon/relay process detection.
   - Added `--release <TAG>` (SHA-256 verified), bundled `SKILL.md` extraction in tarballs, and `--install-skills` to `scripts/install.sh` plus safe idempotent updater `scripts/update.sh`, animated synthetic demo `assets/demo.gif`, and pre-release support in `.github/workflows/release.yml`.
-  - Documented live 108-op real Chrome stress and `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks in `benchmarks/RESULTS.md`.
+- **Live `BrowseAdapter` Compatibility & 4-Profile Verification:**
+  - Distinguished snapshot refs (`e12`, `a3`, `f1a3`) from CSS selectors (`#q`, `button`) in `BrowseAdapter::act` (`ref` vs `selector`) and added tracked `url`/`title` fallback in `tabrele_inspect` when upstream `snapshot` omits page metadata.
+  - Executed 100-navigation (`200` MCP call) live stress across 4 paired real Chrome profiles simultaneously (`92.0%` tab reuse, `0` failures, `164.61 ms` `p50`, `657.2 ms` daemon restart recovery across `4/4` profiles) and recorded `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks in `benchmarks/RESULTS.md`.
 
 ### Added (M1–M4 Implementation Sprint)
 
