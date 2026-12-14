@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "tabrele": {
+      "command": "tabrele-mcp",
+      "args": ["--config", "~/.config/tabrele/tabrele.toml"]
+    }
+  }
+}

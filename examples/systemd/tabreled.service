@@ -1,0 +1,17 @@
+[Unit]
+Description=TabRele Local Browser Orchestration Daemon
+After=network.target graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tabreled --config %h/.config/tabrele/tabrele.toml
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/tabrele %h/.local/share/tabrele
+
+[Install]
+WantedBy=default.target

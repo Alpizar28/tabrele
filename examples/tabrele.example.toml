@@ -1,0 +1,54 @@
+# Synthetic TabRele configuration example (safe for local testing and CI).
+
+[daemon]
+bind_host = "127.0.0.1"
+port = 19880
+allow_offline_fallback = true
+
+[quotas]
+max_tabs_per_agent = 6
+max_tabs_global = 20
+idle_ttl_secs = 600
+
+[upstream]
+adapter = "browse"
+browse_relay_port = 19988
+
+[[profiles]]
+alias = "work"
+display_name = "Work Chrome"
+description = "Corporate workspace, email, issue tracking, and internal dashboards"
+tags = ["email", "calendar", "jira", "work"]
+adapter_browser_id = "chrome-work"
+policy = "allow"
+preferred = true
+
+[[profiles]]
+alias = "research"
+display_name = "Research Chrome"
+description = "Technical documentation, standards, and public developer portals"
+tags = ["docs", "papers", "research", "reference"]
+adapter_browser_id = "chrome-research"
+policy = "allow"
+preferred = false
+
+[[profiles]]
+alias = "personal"
+display_name = "Personal Chrome"
+description = "Private personal accounts protected from automated agents"
+tags = ["private", "banking"]
+adapter_browser_id = "chrome-personal"
+policy = "deny"
+preferred = false
+
+[[routing]]
+pattern = "mail.corp.example.com"
+profile = "work"
+
+[[routing]]
+pattern = "*.corp.example.com"
+profile = "work"
+
+[[routing]]
+pattern = "*.docs.example.org"
+profile = "research"

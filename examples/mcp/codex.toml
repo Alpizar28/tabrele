@@ -1,0 +1,3 @@
+[mcp_servers.tabrele]
+command = "tabrele-mcp"
+args = ["--config", "~/.config/tabrele/tabrele.toml"]
