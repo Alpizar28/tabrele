@@ -10,12 +10,12 @@ Global flags available on all subcommands:
 | Command | Purpose |
 |---|---|
 | `tabrele init [--force]` | Create initial starter `tabrele.toml` without overwriting existing config |
-| `tabrele setup [--non-interactive]` | Guided setup for profile aliases, `systemd --user`, and opt-in MCP config |
+| `tabrele setup [--non-interactive] [--pair-only] [--open-store]` | Interactive profile discovery, checkbox selection, extension Web Store launcher, pairing + auto-link, `systemd --user`, and opt-in MCP setup |
 | `tabrele status` | Query live `tabreled` status, adapter health, profile counts, and quotas |
-| `tabrele doctor` | Inspect Chrome, `systemd --user`, upstream `browse`, socket/token, and bypass risks |
+| `tabrele doctor` | Inspect Chrome, `systemd --user` (isolating unrelated failed units), upstream `browse`, OpenCode, Codex, socket/token, and bypass risks |
 | `tabrele config validate [PATH]` | Validate TOML schema, loopback binding, quotas, and routing conflicts |
 | `tabrele profiles list` | List configured/live profiles and connection states |
-| `tabrele profiles discover` | Read local Chrome `Local State` display names (no cookies/tokens) and live connected browsers |
+| `tabrele profiles discover` | Read local Chrome `Local State` display names + extension status (no cookies/tokens) and live connected browsers |
 | `tabrele profiles link <ALIAS> <BROWSER_ID>` | Bind a live relay browser ID to a configured TabRele profile alias |
 | `tabrele profiles add <ALIAS> --name <NAME> ...` | Register a new profile alias with policy and tags |
 | `tabrele profiles rename <OLD> <NEW>` | Rename profile alias while preserving stable ID and rules |

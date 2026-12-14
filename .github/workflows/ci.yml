@@ -44,6 +44,7 @@ jobs:
           cargo run -p tabrele-daemon -- --check-config examples/tabrele.example.toml
           cargo run -p tabrele-mcp -- --check
           ./scripts/test-install-uninstall.sh
+          ./scripts/demo-synthetic.sh
 
   privacy-and-hygiene-audit:
     name: Repository hygiene check

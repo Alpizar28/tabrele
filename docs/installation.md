@@ -21,31 +21,36 @@ This builds release binaries (`tabrele`, `tabreled`, `tabrele-mcp`), installs th
 ./scripts/install.sh --tarball tabrele-v0.1.0-x86_64-unknown-linux-gnu.tar.gz --sha256 <expected-sha256>
 ```
 
-## Guided Setup
+## Interactive Setup (`tabrele setup`)
 
 ```bash
 tabrele doctor
 tabrele setup
 ```
 
-`tabrele setup` guides you through:
-1. Checking Chrome, `systemd --user`, and upstream `browse` availability.
-2. Defining your profile aliases and security policies in `~/.config/tabrele/tabrele.toml`.
-3. Installing the `systemd --user` unit (`tabreled.service`).
-4. Opt-in registering `tabrele-mcp` into OpenCode (`type: "local"`, array `command`) or Codex (always creating a timestamped `.bak.<epoch>` backup first and preserving existing MCP servers).
+`tabrele setup` guides you through everything without requiring manual port or browser ID management:
+1. Checks Chrome, `systemd --user` (reporting `tabreled.service` independently even if unrelated user units are `degraded`), upstream `browse v0.4.0`, OpenCode, and Codex.
+2. Discovers existing Chrome profile display names read-only from `Local State` and checks whether the Browse Chrome extension is present in each profile (without reading cookies, tokens, or credentials).
+3. Lets you pick profiles interactively (`1,2,4`, `1-3`, `all`), assign aliases, NL tags, and policies (`allow`/`read-only`/`confirm`/`deny`) in `~/.config/tabrele/tabrele.toml`.
+4. Installs, enables, and starts `tabreled.service` under `systemd --user`.
+5. Opens the Chrome Web Store listing in selected profiles missing the extension (without restarting Chrome or closing existing tabs), runs isolated pairing (`127.0.0.1:19989`), and automatically links unique connected browser IDs—with a guided recovery menu (`[r]` retry, `[c]` pick from live browsers, `[o]` open store, `[s]` skip) if pairing doesn't complete on the first attempt.
+6. Optionally registers `tabrele-mcp` in OpenCode (`type: "local"`, array `command`) and Codex (`[mcp_servers.tabrele]`) with `.bak.<epoch>` backups and installs the global Agent Skill.
 
-## Linking Real Chrome Profiles
+## Linking Additional Chrome Profiles (`--pair-only`)
 
-1. Inspect existing Chrome profile display names (without touching cookies or sessions):
-   ```bash
-   tabrele profiles discover
-   ```
-2. Generate a pairing code against TabRele's isolated relay (`127.0.0.1:19989`):
-   ```bash
-   tabrele pair
-   ```
-3. In each Chrome profile's **browse** extension options (**Advanced**), set Relay address to `127.0.0.1:19989`, enter the pairing code, and enable **Name this browser after its profile** under **Labs**.
-4. Verify live connections with `tabrele status` and `tabrele profiles discover`, then link any browser ID if needed via `tabrele profiles link <ALIAS> <BROWSER_ID>`.
+Already configured profiles? Jump straight into pairing unlinked profiles (already linked and connected profiles are skipped automatically):
+
+```bash
+tabrele setup --pair-only --open-store
+```
+
+For manual inspection or scripting:
+```bash
+tabrele profiles discover
+tabrele pair
+tabrele profiles link <ALIAS> <BROWSER_ID>
+tabrele status
+```
 
 ## Safe Uninstallation
 

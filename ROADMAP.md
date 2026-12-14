@@ -21,8 +21,8 @@
 
 ## M3 — CLI, MCP, Skills & Agent Integration (Implemented on `feat/full-implementation`)
 - [x] Compact 12-tool `tabrele-mcp` (`rmcp 3.13`) with loop guard and structured error hints.
-- [x] Full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup).
-- [x] Idempotent `scripts/install.sh`, safe `scripts/uninstall.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
+- [x] Full `tabrele` CLI (`init`, interactive `setup` with Chrome `Local State` discovery/auto-link, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup).
+- [x] Idempotent `scripts/install.sh`, safe `scripts/uninstall.sh`, reproducible `scripts/demo-synthetic.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
 - [x] Global OpenCode v2.5.1 integration (`✓ tabrele connected`), `systemd --user` live verification, and multi-session concurrency verified against `tabreled`.
 - [ ] Interactive GUI verification with real dual/quad-profile Chrome extension pairing across OpenCode, Codex, Claude Code, and Cursor.
 

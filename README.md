@@ -28,8 +28,8 @@ TabRele is actively preparing toward `v0.1.0` (M5). Capabilities are documented 
 | **M1:** Live `BrowseAdapter` + `BrowseRelaySupervisor` | **Implemented** | Authenticated local HTTP transport (`127.0.0.1:19989`), isolated TabRele XDG relay sandbox, automatic relay startup/shutdown, backoff+jitter reconnection, heartbeats, preferred-profile auto-restore, and strict no-silent-switch. |
 | **M1:** Persistent Profile Registry & Deterministic Routing | **Implemented** | Stable profile IDs, customizable aliases (`add`/`rename`/`remove`/`revoke`), domain-to-profile routing with conflict detection, NL resolution with ambiguity detection. |
 | **M2:** Tab Manager, Leases & Quotas | **Implemented** | Daemon-enforced limits (`3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL), same-agent tab reuse, duplicate detection, active-form (`form_dirty`) protection, abandoned lease recovery, and strict `UserPersonal`/`UserLent` safety. |
-| **M3:** Compact 12-Tool MCP Server (`tabrele-mcp`) | **Implemented** | `rmcp 3.13` stdio server with 12 strict-schema tools (`7.1 KB` schema vs `53.8 KB` upstream OpenCode surface), structured error hints, and 3-strike retry-loop guard. |
-| **M3:** Full CLI, Guided Setup, Service & Installers | **Implemented** | `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup) + `scripts/install.sh` & `scripts/uninstall.sh`. |
+| **M3:** Compact 12-Tool MCP Server (`tabrele-mcp`) | **Implemented** | `rmcp 3.13` stdio server with 12 strict-schema tools (`7.2 KB` schema vs `53.8 KB` upstream OpenCode surface), structured error hints, and 3-strike retry-loop guard. |
+| **M3:** Full CLI, Interactive Setup, Service & Installers | **Implemented** | `tabrele` CLI (`init`, interactive `setup` with Chrome `Local State` discovery, checkbox selection, extension store launch, safe auto-linking & recovery, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup) + `scripts/install.sh` & `scripts/uninstall.sh`. |
 | **M4:** Local IPC Security, Policies & Auditing | **Implemented** | `0600` Unix domain socket + Linux `SO_PEERCRED` peer UID check + `0600` Bearer token, `http(s)`-only URL validation, `allow`/`read-only`/`confirm`/`deny` policies, rate limiting, rotating redacted logs, untrusted web content delimiters. |
 | **M4:** Reproducible Benchmarks | **Implemented** | Criterion microbenchmarks (`3.03 µs` routing, `59.89 µs` 200-tab acquire) and live process comparison ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
 | **Live Dual-Profile Chrome GUI Extension E2E** | **Pending Manual Pairing** | Live Chrome extension pairing across multiple real profiles requires interactive GUI approval in Chrome (not automated silently to preserve existing user profiles). |
@@ -56,7 +56,7 @@ flowchart LR
 - Upstream validation: [docs/architecture/upstream-browse-validation.md](docs/architecture/upstream-browse-validation.md)
 - ADRs: [0001](docs/adr/0001-control-plane-adapter-over-browse.md), [0002](docs/adr/0002-defer-custom-browser-extension.md), [0003](docs/adr/0003-local-storage-ipc-and-auth.md), [0004](docs/adr/0004-relay-isolation-and-ipc-security.md)
 - Threat model: [docs/security/threat-model.md](docs/security/threat-model.md)
-- CLI & MCP references: [docs/cli-reference.md](docs/cli-reference.md) • [docs/mcp-reference.md](docs/mcp-reference.md) • [docs/installation.md](docs/installation.md)
+- CLI & MCP references: [docs/quickstart.md](docs/quickstart.md) • [docs/cli-reference.md](docs/cli-reference.md) • [docs/mcp-reference.md](docs/mcp-reference.md) • [docs/installation.md](docs/installation.md)
 
 ---
 
@@ -67,20 +67,23 @@ git clone https://github.com/Alpizar28/tabrele.git
 cd tabrele
 ./scripts/install.sh --from-source
 
-# Inspect environment & run guided setup
+# Run synthetic end-to-end demo (safe temp sandbox)
+./scripts/demo-synthetic.sh
+
+# Inspect environment & run interactive profile/extension wizard
 tabrele doctor
 tabrele setup
 ```
 
-See [docs/installation.md](docs/installation.md) for systemd service setup, OpenCode/Codex opt-in configuration, and safe uninstallation.
+See [docs/quickstart.md](docs/quickstart.md) and [docs/installation.md](docs/installation.md) for guided Chrome extension pairing, `systemd --user` setup, OpenCode/Codex opt-in configuration, and safe uninstallation.
 
 ---
 
 ## Measured Performance Highlights
 
 From [benchmarks/RESULTS.md](benchmarks/RESULTS.md) (Ubuntu x86_64, `rustc 1.100.1`):
-- **MCP context footprint:** `tabrele-mcp` exposes 12 tools in `7,191 bytes` vs `20,331 bytes` (Playwright MCP) and `53,827 bytes` (direct `browse` OpenCode surface).
-- **Memory footprint:** `25,224 KiB` (~24.6 MiB) combined RSS (`tabreled` + `browse serve` + `tabrele-mcp`) vs `152,016 KiB` (~148.5 MiB) for Playwright MCP Node process alone.
+- **MCP context footprint:** `tabrele-mcp` exposes 12 tools in `7,254 bytes` vs `20,331 bytes` (Playwright MCP) and `53,827 bytes` (direct `browse` OpenCode surface); a complete 6-call open/inspect/act/release/reuse/end session uses `3,984 bytes` total (`~996` tokens).
+- **Memory footprint:** `23,724 KiB` (~23.2 MiB) combined RSS (`tabreled` + `browse serve` + `tabrele-mcp`) vs `151,940 KiB` (~148.4 MiB) for Playwright MCP Node process alone.
 - **Tab reuse (simulated `MockAdapter`):** `80.0%` tab reuse (`2` open tabs across `10` repetitive requests to 2 origins).
 - **Orchestration overhead (Criterion):** `3.03 µs` domain routing (`50` rules), `59.89 µs` tab acquire (`200` tabs).
 

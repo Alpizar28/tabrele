@@ -21,7 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Implemented full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `pair`, `profiles` incl. `discover`/`link`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup and OpenCode v2.5.1 array-command format).
   - Added diacritic-aware NL profile matching, strict per-session isolation for concurrent sessions sharing an `agent_id`, proactive relay startup, and `UserLent` tab reconciliation.
   - Verified live `systemd --user` persistence, global OpenCode `✓ tabrele connected`, and 3-way comparable benchmarks (Playwright MCP vs Browse v0.4.0 vs TabRele) in `benchmarks/RESULTS.md`.
-  - Added `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/test-install-uninstall.sh`, `scripts/e2e-browse-real.sh`, and documentation (`docs/installation.md`, `docs/cli-reference.md`, `docs/mcp-reference.md`).
+  - Upgraded `tabrele setup` into an interactive wizard with Chrome `Local State` discovery, extension installation detection, checkbox selection, `--pair-only` / `--open-store` flags, safe 1:1 auto-linking, guided pairing recovery menu, and global Agent Skill installation.
+  - Added strictly unambiguous 1:1 auto-linking during `sync_adapter_state`, `duplicate_tabs` and `daemon_rss_kb` telemetry in `status`/`diagnostics`, and `systemd --user` unrelated-failure reporting + `codex` detection in `tabrele doctor`.
+  - Updated `skills/tabrele/SKILL.md` and `tabrele_profiles`/`tabrele_resolve`/`tabrele_open` MCP descriptions so agents prefer TabRele over Playwright for real Chrome profiles.
+  - Added reproducible synthetic demo (`scripts/demo-synthetic.sh`), `docs/quickstart.md`, `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/test-install-uninstall.sh`, `scripts/e2e-browse-real.sh`, and documentation (`docs/installation.md`, `docs/cli-reference.md`, `docs/mcp-reference.md`).
 - **M4 (`tabrele-core`, `tabreled`, `benchmarks/`):**
   - Implemented `http(s)` URL validation, sensitive data redaction in SQLite audits and rotating logs, per-agent rate limiting, response/request size caps, untrusted web content wrappers, and ADR-0004 relay isolation.
   - Added Criterion microbenchmarks and `benchmarks/run-benchmarks.sh` with measured results in `benchmarks/RESULTS.md`.
