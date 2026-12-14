@@ -7,6 +7,7 @@ use tabrele_core::{
 
 fn profile_spec(alias: &str, tags: &[&str], policy: ProfilePolicy, preferred: bool) -> ProfileSpec {
     ProfileSpec {
+        id: format!("id-{alias}"),
         alias: ProfileAlias::new(alias).unwrap(),
         display_name: format!("{alias} Profile"),
         description: format!("Synthetic {alias} browser profile"),
@@ -67,7 +68,6 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         .set_connection(&research, ConnectionState::Connected, Some(1))
         .unwrap();
 
-    // 1. Domain routing resolves docs.example.org to research, fallback to preferred (work).
     let router = DomainRouter::new(vec![DomainRule {
         pattern: "docs.example.org".to_string(),
         profile: research.clone(),
@@ -79,7 +79,6 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         .unwrap();
     assert_eq!(route.profile, research);
 
-    // 2. Preferred profile disconnects -> fallback; reconnects -> auto-restores.
     registry
         .set_connection(&work, ConnectionState::Disconnected, Some(2))
         .unwrap();
@@ -89,12 +88,7 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         .unwrap();
     assert_eq!(registry.resolve_default().unwrap().spec.alias, work);
 
-    // 3. TabPool + MockAdapter: open tab, reuse by same agent, isolate concurrent agents, protect personal.
-    let mut pool = TabPool::new(TabQuotaConfig {
-        max_tabs_per_agent: 2,
-        max_tabs_global: 3,
-        idle_ttl_secs: 300,
-    });
+    let mut pool = TabPool::new(TabQuotaConfig::default());
     pool.upsert(ManagedTab {
         id: "user-personal-1".to_string(),
         profile: work.clone(),
@@ -104,11 +98,21 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         owner: TabOwner::UserPersonal,
         state: TabState::Idle,
         pinned_keep_open: false,
+        form_dirty: false,
+        pending_operation: false,
+        group_label: None,
+        lease_expires_epoch_secs: None,
         last_used_epoch_secs: 1,
     });
 
     let outcome = pool
-        .plan_acquire("opencode", &work, "https://app.example.com/home", 10)
+        .plan_acquire(
+            "opencode",
+            Some("s1"),
+            &work,
+            "https://app.example.com/home",
+            10,
+        )
         .unwrap();
     assert!(matches!(outcome, AcquireOutcome::OpenNew { .. }));
 
@@ -117,7 +121,8 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
             browser_id: "chrome-work".to_string(),
             url: "https://app.example.com/home".to_string(),
             background: true,
-            group_label: Some("opencode".to_string()),
+            group_label: Some("tabrele:opencode".to_string()),
+            read_only: false,
         })
         .await
         .unwrap();
@@ -130,15 +135,25 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         title: opened.title.clone(),
         owner: TabOwner::Agent {
             agent_id: "opencode".to_string(),
+            session_id: Some("s1".to_string()),
         },
         state: TabState::Idle,
         pinned_keep_open: false,
+        form_dirty: false,
+        pending_operation: false,
+        group_label: Some("tabrele:opencode".to_string()),
+        lease_expires_epoch_secs: Some(1810),
         last_used_epoch_secs: 10,
     });
 
-    // Concurrent agent `codex` cannot steal `opencode`'s tab or close it.
     let codex_outcome = pool
-        .plan_acquire("codex", &work, "https://app.example.com/other", 11)
+        .plan_acquire(
+            "codex",
+            Some("s2"),
+            &work,
+            "https://app.example.com/other",
+            11,
+        )
         .unwrap();
     assert!(matches!(codex_outcome, AcquireOutcome::OpenNew { .. }));
     assert!(matches!(
@@ -146,9 +161,14 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         Err(TabReleError::TabNotOwnedByAgent { .. })
     ));
 
-    // Same agent `opencode` reuses its idle tab on matching profile + origin.
     let reuse = pool
-        .plan_acquire("opencode", &work, "https://app.example.com/settings", 12)
+        .plan_acquire(
+            "opencode",
+            Some("s1"),
+            &work,
+            "https://app.example.com/settings",
+            12,
+        )
         .unwrap();
     assert_eq!(
         reuse,
@@ -157,7 +177,6 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         }
     );
 
-    // Personal tab cannot be closed via pool or adapter.
     assert!(matches!(
         pool.authorize_close("opencode", "user-personal-1"),
         Err(TabReleError::PersonalTabProtected { .. })
