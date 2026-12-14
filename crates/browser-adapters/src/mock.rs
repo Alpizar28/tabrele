@@ -16,6 +16,7 @@ struct MockState {
     tabs: BTreeMap<String, AdapterTab>,
     next_id: u64,
     transient_failures_left: u32,
+    delay_ms: u64,
 }
 
 /// Deterministic in-memory `BrowserAdapter` for integration tests, E2E daemon/MCP tests, and benchmarks.
@@ -40,6 +41,7 @@ impl MockAdapter {
                 tabs: BTreeMap::new(),
                 next_id: 1,
                 transient_failures_left: 0,
+                delay_ms: 0,
             })),
         }
     }
@@ -106,6 +108,11 @@ impl MockAdapter {
     pub async fn inject_transient_failures(&self, count: u32) {
         let mut st = self.state.write().await;
         st.transient_failures_left = count;
+    }
+
+    pub async fn set_delay_ms(&self, ms: u64) {
+        let mut st = self.state.write().await;
+        st.delay_ms = ms;
     }
 
     async fn check_transient(&self) -> Result<(), TabReleError> {
@@ -244,6 +251,13 @@ impl BrowserAdapter for MockAdapter {
     }
 
     async fn act(&self, tab_id: &str, action: BrowserAction) -> Result<ActionResult, TabReleError> {
+        let delay = {
+            let st = self.state.read().await;
+            st.delay_ms
+        };
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
         self.check_transient().await?;
         let st = self.state.read().await;
         let tab = st

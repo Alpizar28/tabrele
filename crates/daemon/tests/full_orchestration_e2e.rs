@@ -646,3 +646,230 @@ policy = "allow"
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn pending_operation_clears_when_ipc_request_times_out() {
+    let tmp = std::env::temp_dir().join(format!("tabrele-cancel-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let adapter = Arc::new(MockAdapter::with_default_synthetic_profiles().await);
+    let store = StateStore::open(&tmp.join("state.db")).unwrap();
+    let engine = Arc::new(
+        OrchestrationEngine::new(
+            four_profile_config(),
+            None,
+            store,
+            Arc::clone(&adapter),
+            None,
+        )
+        .unwrap(),
+    );
+    engine.sync_adapter_state().await;
+
+    let open = engine
+        .handle_call(
+            "agent-t",
+            Some("sess-t"),
+            "tabs.open",
+            json!({ "url": "https://app.corp.example.com", "profile": "work" }),
+        )
+        .await
+        .unwrap();
+    let tab_id = open["tab_id"].as_str().unwrap().to_string();
+
+    // Inject artificial adapter latency longer than our timeout so handle_call is cancelled mid-flight.
+    adapter.set_delay_ms(150).await;
+    let timed_out = tokio::time::timeout(
+        Duration::from_millis(25),
+        engine.handle_call(
+            "agent-t",
+            Some("sess-t"),
+            "tabs.act",
+            json!({
+                "tab_id": tab_id,
+                "action": { "kind": "type", "target": "e2", "text": "slow input" }
+            }),
+        ),
+    )
+    .await;
+    assert!(timed_out.is_err(), "expected mid-flight cancellation");
+
+    adapter.set_delay_ms(0).await;
+    tokio::task::yield_now().await;
+
+    let insp = engine
+        .handle_call(
+            "agent-t",
+            Some("sess-t"),
+            "tabs.inspect",
+            json!({ "tab_id": tab_id }),
+        )
+        .await;
+    assert!(
+        insp.is_ok(),
+        "tab must not remain stuck as TAB_BUSY after cancellation: {insp:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn form_dirty_resets_on_navigate_and_respects_explicit_force_close() {
+    let tmp = std::env::temp_dir().join(format!("tabrele-dirty-life-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let adapter = Arc::new(MockAdapter::with_default_synthetic_profiles().await);
+    let store = StateStore::open(&tmp.join("state.db")).unwrap();
+    let engine = Arc::new(
+        OrchestrationEngine::new(
+            four_profile_config(),
+            None,
+            store,
+            Arc::clone(&adapter),
+            None,
+        )
+        .unwrap(),
+    );
+    engine.sync_adapter_state().await;
+
+    let open = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.open",
+            json!({ "url": "https://form.corp.example.com", "profile": "work" }),
+        )
+        .await
+        .unwrap();
+    let tab_id = open["tab_id"].as_str().unwrap().to_string();
+
+    // 1. Failed fill must NOT poison tab as form_dirty.
+    adapter.inject_transient_failures(2).await; // retry_transient retries once, so inject 2
+    let failed_fill = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.act",
+            json!({
+                "tab_id": tab_id,
+                "action": { "kind": "fill", "target": "e2", "value": "fail" }
+            }),
+        )
+        .await;
+    assert!(failed_fill.is_err());
+
+    // Succeeds if not poisoned as dirty:
+    let nav_check = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.release",
+            json!({ "tab_id": tab_id, "close": false }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(nav_check["status"], json!("released-to-pool"));
+
+    // 2. Successful fill marks form_dirty=true -> default close rejected.
+    engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.act",
+            json!({
+                "tab_id": tab_id,
+                "action": { "kind": "fill", "target": "e2", "value": "draft" }
+            }),
+        )
+        .await
+        .unwrap();
+    let err_dirty = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.release",
+            json!({ "tab_id": tab_id, "close": true }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_dirty.to_structured().error_code, "TAB_DIRTY_PROTECTED");
+
+    // 3. Navigating away resets form_dirty=false -> default close succeeds.
+    engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.act",
+            json!({
+                "tab_id": tab_id,
+                "navigate_url": "https://other.corp.example.com"
+            }),
+        )
+        .await
+        .unwrap();
+    let closed_clean = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.release",
+            json!({ "tab_id": tab_id, "close": true }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed_clean["status"], json!("closed"));
+
+    // 4. Explicit force=true closes dirty own tab & dirty session tabs, while foreign/personal stay blocked.
+    let open2 = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.open",
+            json!({ "url": "https://form2.corp.example.com", "profile": "work" }),
+        )
+        .await
+        .unwrap();
+    let tab2 = open2["tab_id"].as_str().unwrap().to_string();
+    engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "tabs.act",
+            json!({
+                "tab_id": tab2,
+                "action": { "kind": "fill", "target": "e2", "value": "dirty2" }
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Foreign agent with force=true must STILL be denied:
+    let foreign_force = engine
+        .handle_call(
+            "other-agent",
+            Some("sess-other"),
+            "tabs.release",
+            json!({ "tab_id": tab2, "close": true, "force": true }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        foreign_force.to_structured().error_code,
+        "TAB_NOT_OWNED_BY_AGENT"
+    );
+
+    // Owner session stop with force=true closes it:
+    let stopped = engine
+        .handle_call(
+            "agent-d",
+            Some("sess-d"),
+            "sessions.stop",
+            json!({ "session_id": "sess-d", "force": true }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped["closed_tabs"], json!([tab2]));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -62,8 +62,47 @@ struct EngineState {
 /// Core stateful orchestration engine shared by the UDS IPC server and background supervisors.
 pub struct OrchestrationEngine<A: BrowserAdapter> {
     adapter: Arc<A>,
-    state: Mutex<EngineState>,
+    state: Arc<Mutex<EngineState>>,
     logger: Option<Arc<RotatingFileWriter>>,
+}
+
+/// Guarantees `pending_operation` is cleared if an async adapter call is cancelled or times out.
+struct PendingOpGuard {
+    state: Arc<Mutex<EngineState>>,
+    tab_id: String,
+    disarmed: bool,
+}
+
+impl PendingOpGuard {
+    fn new(state: Arc<Mutex<EngineState>>, tab_id: String) -> Self {
+        Self {
+            state,
+            tab_id,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for PendingOpGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if let Ok(mut st) = self.state.try_lock() {
+            st.pool.mark_idle(&self.tab_id, now_epoch_secs(), None);
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let state = Arc::clone(&self.state);
+            let tab_id = self.tab_id.clone();
+            handle.spawn(async move {
+                let mut st = state.lock().await;
+                st.pool.mark_idle(&tab_id, now_epoch_secs(), None);
+            });
+        }
+    }
 }
 
 impl<A: BrowserAdapter> OrchestrationEngine<A> {
@@ -98,7 +137,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
 
         Ok(Self {
             adapter,
-            state: Mutex::new(EngineState {
+            state: Arc::new(Mutex::new(EngineState {
                 config,
                 config_path,
                 registry,
@@ -106,7 +145,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 pool,
                 store,
                 limiter: RateLimiter::default(),
-            }),
+            })),
             logger,
         })
     }
@@ -1033,6 +1072,10 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .and_then(Value::as_str)
             .ok_or_else(|| TabReleError::ConfigInvalid("tab_id is required".to_string()))?;
         let close = params.get("close").and_then(Value::as_bool).unwrap_or(true);
+        let force = params
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let (owner_kind, form_dirty) = {
             let st = self.state.lock().await;
@@ -1042,7 +1085,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 .ok_or_else(|| TabReleError::TabNotFound(tab_id.to_string()))?;
             if close {
                 st.pool.authorize_close(agent_id, session_id, tab_id)?;
-                if tab.form_dirty {
+                if tab.form_dirty && !force {
                     return Err(TabReleError::TabDirtyProtected {
                         tab_id: tab_id.to_string(),
                     });
@@ -1166,12 +1209,14 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             }
             st.config.daemon.max_response_bytes
         };
+        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
 
         let snap_res = retry_transient(|| self.adapter.snapshot(tab_id, max_items)).await;
         {
             let mut st = self.state.lock().await;
             st.pool.mark_idle(tab_id, now, None);
         }
+        guard.disarm();
         let snap = snap_res?;
         let (safe_outline, truncated) = wrap_untrusted_web_content(&snap.outline, max_bytes);
 
@@ -1221,11 +1266,25 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 pol
             };
             let _ = policy;
+            let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
             let nav_res =
                 retry_transient(|| self.adapter.navigate(&tab_id, validated.as_str())).await;
             let mut st = self.state.lock().await;
-            st.pool.mark_idle(&tab_id, now, None);
-            let tab = nav_res?;
+            st.pool.mark_idle(
+                &tab_id,
+                now,
+                if nav_res.is_ok() { Some(false) } else { None },
+            );
+            guard.disarm();
+            let tab = match nav_res {
+                Ok(t) => t,
+                Err(err) => {
+                    if let Some(managed) = st.pool.get(&tab_id).cloned() {
+                        let _ = st.store.upsert_tab_lease(&managed);
+                    }
+                    return Err(err);
+                }
+            };
             if let Some(managed) = st.pool.get_mut(&tab_id) {
                 managed.url = tab.url.clone();
                 managed.origin = extract_host(&tab.url);
@@ -1284,12 +1343,18 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             }
         }
 
+        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.clone());
         let marks_dirty = action.marks_form_dirty();
         let act_res = retry_transient(|| self.adapter.act(&tab_id, action.clone())).await;
 
         let mut st = self.state.lock().await;
-        st.pool
-            .mark_idle(&tab_id, now, if marks_dirty { Some(true) } else { None });
+        let dirty_update = if act_res.is_ok() && marks_dirty {
+            Some(true)
+        } else {
+            None
+        };
+        st.pool.mark_idle(&tab_id, now, dirty_update);
+        guard.disarm();
         if let Some(managed) = st.pool.get(&tab_id).cloned() {
             let _ = st.store.upsert_tab_lease(&managed);
         }
@@ -1329,9 +1394,11 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 t.pending_operation = true;
             }
         }
+        let mut guard = PendingOpGuard::new(Arc::clone(&self.state), tab_id.to_string());
         let shot = self.adapter.screenshot(tab_id, full_page).await;
         let mut st = self.state.lock().await;
         st.pool.mark_idle(tab_id, now, None);
+        guard.disarm();
         let shot = shot?;
         Ok(serde_json::to_value(shot).unwrap_or_default())
     }
@@ -1396,6 +1463,10 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .get("session_id")
             .and_then(Value::as_str)
             .ok_or_else(|| TabReleError::ConfigInvalid("session_id is required".to_string()))?;
+        let force = params
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         let tab_ids: Vec<String> = {
             let st = self.state.lock().await;
@@ -1406,7 +1477,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                     matches!(
                         &t.owner,
                         TabOwner::Agent { session_id: Some(s), .. } if s == sid
-                    ) && !t.form_dirty
+                    ) && (!t.form_dirty || force)
                         && !t.pinned_keep_open
                 })
                 .map(|t| t.id.clone())
