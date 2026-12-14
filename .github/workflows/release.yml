@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-release:
+    name: Build Linux x86_64 release artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: |
+          cargo build --release --locked -p tabrele-cli -p tabrele-daemon -p tabrele-mcp
+
+      - name: Package archive and SHA256SUMS
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="tabrele-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/${PKG}"
+          cp target/release/tabrele target/release/tabreled target/release/tabrele-mcp LICENSE NOTICE "dist/${PKG}/"
+          strip "dist/${PKG}/tabrele" "dist/${PKG}/tabreled" "dist/${PKG}/tabrele-mcp"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > SHA256SUMS)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/tabrele-*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
