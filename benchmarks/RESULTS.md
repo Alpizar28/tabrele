@@ -30,21 +30,26 @@ Command: `cargo bench -p tabrele-core --bench orchestration_bench -- --noplot`
 
 ## 2. Apples-to-Apples Real-Page Comparison (`./benchmarks/run-real-page-benchmarks.sh`)
 
-Identical 5-step workflow against the exact same ephemeral localhost HTTP fixture (`http://127.0.0.1:<port>/p1` and `/p2`): open page 1 -> inspect -> open page 2 -> inspect -> return to page 1 -> inspect -> close.
+Identical 3-page workflow against the exact same ephemeral localhost HTTP fixture (`http://127.0.0.1:<port>/first`, `/second`, `/third`): open/navigate and inspect all 3 pages sequentially on one owned/reused tab (`1` created, `2` reuses), then end cleanly.
 
-| Metric | Playwright MCP (Isolated Headless Chrome) | Browse v0.4.0 Direct (Real Chrome HTTP) | TabRele over Real `BrowseAdapter` (Real Chrome MCP) |
-|---|---|---|---|
-| **Browser mode** | Ephemeral headless Chromium (no user profiles) | Real user Chrome MV3 extension | Real user Chrome MV3 extension |
-| **End-to-end 5-step wall time** | `452.0 ms` | `555.0 ms` | `572.6 ms` |
-| **Tabs created / reused** | `1` isolated context / `0` pool reuse | `2` / `0` reused | **`1`** created / **`2` reused** |
-| **Calls executed** | `6` MCP calls (`nav` + `snap` x3) | `7` direct HTTP `/tools/call` | `9` MCP calls (incl. explicit `release` + `session_end`) |
-| **Tools exposed (`tools/list`)** | `25` tools | `26` tools (OpenCode MCP surface) | **`12` tools** |
-| **Session init + schema bytes** | `22,301 bytes` | `53,827 bytes` (OpenCode MCP surface) | **`7,995 bytes`** (**2.8x** vs Playwright, **6.7x** vs Browse) |
-| **Task wire payload** | `2,582 bytes` | `2,425 bytes` (HTTP body only, no MCP schema) | `5,671 bytes` (bounded outline + untrusted wrappers) |
-| **Total session wire bytes / est. tokens** | `24,883 bytes` (`~6,221` tokens) | — *(raw HTTP only)* | **`13,666 bytes` (`~3,417` tokens, -45.1% vs Playwright)** |
-| **MCP / Worker process RSS** | `107,692 KiB` (~105.2 MiB Node + headless Chromium) | `8,440 KiB` relay | `6,896 KiB` MCP + `9,232 KiB` daemon + `12,280 KiB` relay |
-| **CPU % (worker during task)** | `35.2%` | — | `~0.1%` daemon + `~0.3%` relay |
-| **Success rate** | `100%` | `100%` | **`100%`** |
+**Token measurement methodology:** All MCP and HTTP wire payloads below were measured with **`tiktoken` (`o200k_base` and `cl100k_base`)** over exact serialized JSON-RPC frames (`schema` from `tools/list` + `task` request/response lines for the 3-page workflow; cleanup `tabrele_session_end` executes in `finally` outside the 3-page task counters). Earlier v0.1-dev benchmarks recorded `9` MCP calls because agents called explicit `tabrele_release(close=false)` after each inspect; TabRele now transitions tabs back to `Idle` automatically and adds `inspect=true` on `tabrele_open` / `tabrele_act`, cutting the workflow to **6** (standard) or **3** (compound) MCP calls.
+
+| Metric | Playwright MCP (Isolated Headless Chrome) | Browse v0.4.0 Direct (Real Chrome HTTP) | TabRele MCP Standard (`open` + `inspect` x3) | TabRele MCP Compound (`open(inspect=true)` x3) |
+|---|---|---|---|---|
+| **Browser mode** | Ephemeral headless Chromium (no user profiles) | Real user Chrome MV3 extension | Real user Chrome MV3 extension | Real user Chrome MV3 extension |
+| **Tabs created / reused** | `1` isolated context / `2` reuses | `1` / `2` reuses | `1` / `2` reuses | **`1` / `2` reuses** |
+| **Workflow calls executed** | `6` MCP calls | `6` HTTP `/tools/call` | `6` MCP calls | **`3` MCP calls (`-50%`)** |
+| **End-to-end wall time / step median** | `614.8 ms` / `50.9 ms` | `659.8 ms` / `232.4 ms` | `704.9 ms` / `240.3 ms` | `723.8 ms` / `240.0 ms` |
+| **Tools exposed (`tools/list`)** | `25` tools | `—` *(raw HTTP relay only)* | `12` tools | **`12` tools** |
+| **Schema wire bytes / `o200k_base` tokens** | `22,924 B` / `5,581 tok` | `—` *(no MCP schema)* | `9,185 B` / `2,567 tok` | **`9,185 B` / `2,567 tok` (`-54.0%`)** |
+| **Schema `cl100k_base` tokens** | `5,548 tok` | `—` | `2,565 tok` | **`2,565 tok`** |
+| **Task wire bytes / `o200k_base` tokens** | `3,134 B` / `1,142 tok` | `2,186 B` / `771 tok` | `4,268 B` / `1,388 tok` | **`3,263 B` / `1,049 tok` (`-8.1%`)** |
+| **Task `cl100k_base` tokens** | `1,135 tok` | `767 tok` | `1,377 tok` | **`1,044 tok`** |
+| **Total session bytes / `o200k_base` tokens** | `26,058 B` / `6,723 tok` | `2,186 B` *(no MCP layer)* | `13,453 B` / `3,955 tok` | **`12,448 B` / `3,616 tok` (`-46.2%`)** |
+| **Total `cl100k_base` tokens** | `6,683 tok` | `—` | `3,942 tok` | **`3,609 tok` (`-46.0%`)** |
+| **RSS baseline -> peak (tree incl. Chrome)** | `223.1 -> 1,168.1 MiB` (`+945.1 MiB`) | `6,652.8 -> 6,882.0 MiB` *(host Chrome incl.)* | `6,765.2 -> 6,893.5 MiB` *(host Chrome incl.)* | `6,764.9 -> 6,889.5 MiB` (`+124.6 MiB`) |
+| **Sampled CPU seconds** | `1.24 s` | `1.50 s` | `1.50 s` | `1.72 s` |
+| **Success rate** | `100%` | `100%` | `100%` | **`100%`** |
 
 ---
 

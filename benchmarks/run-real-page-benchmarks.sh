@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Compare one owned tab navigating and inspecting the same three loopback pages.
+# Compare identical 3-page navigation + inspection workflows across Playwright MCP,
+# direct Browse v0.4.0, TabRele standard (open+inspect), and TabRele compound (open inspect=true).
 set -euo pipefail
 if [[ $# != 1 ]]; then
   echo "Usage: $0 PAIRED_TEST_PROFILE_ALIAS" >&2
   exit 2
 fi
 
-python3 - "$1" <<'PY'
+PY_RUNNER=(python3)
+if command -v uv >/dev/null 2>&1; then
+  PY_RUNNER=(uv run --quiet --with tiktoken python3)
+fi
+
+"${PY_RUNNER[@]}" - "$1" <<'PY'
 import http.server
 import json
 import os
@@ -21,6 +27,26 @@ import urllib.parse
 import urllib.request
 import uuid
 
+try:
+    import tiktoken
+    _O200K = tiktoken.get_encoding("o200k_base")
+    _CL100K = tiktoken.get_encoding("cl100k_base")
+    TOKEN_MODE = "tiktoken_exact"
+except Exception:
+    _O200K = None
+    _CL100K = None
+    TOKEN_MODE = "heuristic_bytes_div_4"
+
+
+def count_tokens(text):
+    if _O200K is not None and _CL100K is not None:
+        return {
+            "o200k_base": len(_O200K.encode(text)),
+            "cl100k_base": len(_CL100K.encode(text)),
+        }
+    est = max(1, (len(text.encode("utf-8")) + 3) // 4) if text else 0
+    return {"o200k_base": est, "cl100k_base": est}
+
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -31,7 +57,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if page not in {"first", "second", "third"}:
             self.send_error(404)
             return
-        body = f"<!doctype html><title>Fixture {page}</title><h1>Fixture {page}</h1>".encode()
+        body = (
+            f"<!doctype html><html><head><title>Fixture {page}</title></head>"
+            f"<body><h1>Fixture {page}</h1><p>Benchmark page {page}.</p>"
+            f"<a href='/next-{page}'>Continue</a></body></html>"
+        ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -46,9 +76,12 @@ def binary(name):
 
 class Stdio:
     def __init__(self, command):
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
         self.request_id = 0
         self.payload_bytes = 0
+        self.wire_chunks = []
         self.pending = b""
         try:
             self.rpc("initialize", {
@@ -56,16 +89,26 @@ class Stdio:
                 "clientInfo": {"name": "tabrele-fixture-benchmark", "version": "1"},
             })
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            self.payload_bytes = 0
+            tools_res = self.rpc("tools/list", {})
+            self.tool_count = len(tools_res.get("tools", []))
+            schema_json = json.dumps(tools_res)
+            self.schema_bytes = len(schema_json.encode("utf-8"))
+            self.schema_tokens = count_tokens(schema_json)
+            self.reset_task_counters()
         except BaseException:
             self.close()
             raise
+
+    def reset_task_counters(self):
+        self.payload_bytes = 0
+        self.wire_chunks = []
 
     def send(self, message):
         wire = (json.dumps(message) + "\n").encode()
         self.process.stdin.write(wire)
         self.process.stdin.flush()
         self.payload_bytes += len(wire)
+        self.wire_chunks.append(wire.decode("utf-8"))
 
     def rpc(self, method, params):
         self.request_id += 1
@@ -82,6 +125,8 @@ class Stdio:
                 self.pending += chunk
             line, self.pending = self.pending.split(b"\n", 1)
             self.payload_bytes += len(line) + 1
+            text = (line + b"\n").decode("utf-8")
+            self.wire_chunks.append(text)
             response = json.loads(line)
             if response.get("id") == self.request_id:
                 if "result" not in response:
@@ -94,8 +139,14 @@ class Stdio:
             raise RuntimeError(f"{tool} returned an MCP tool error")
         return result
 
+    def task_tokens(self):
+        return count_tokens("".join(self.wire_chunks))
+
     def close(self):
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except Exception:
+            pass
         try:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -118,6 +169,10 @@ class Browse:
         self.url = f"{url.scheme}://{url.netloc}/tools/call"
         self.token = token_file.read_text().strip()
         self.payload_bytes = 0
+        self.wire_chunks = []
+        self.tool_count = None
+        self.schema_bytes = None
+        self.schema_tokens = None
 
     def call(self, tool, **args):
         body = json.dumps({"name": tool, "arguments": args}).encode()
@@ -129,6 +184,8 @@ class Browse:
         with urllib.request.urlopen(request, timeout=20) as response:
             wire = response.read()
         self.payload_bytes += len(body) + len(wire)
+        self.wire_chunks.append(body.decode("utf-8"))
+        self.wire_chunks.append(wire.decode("utf-8"))
         result = json.loads(wire)
         if result.get("isError"):
             raise RuntimeError(f"Browse {tool} returned an error")
@@ -137,6 +194,9 @@ class Browse:
             return json.loads(text)
         except json.JSONDecodeError:
             return text
+
+    def task_tokens(self):
+        return count_tokens("".join(self.wire_chunks))
 
 
 def process_sample(roots, live_chrome):
@@ -167,7 +227,7 @@ def process_sample(roots, live_chrome):
     )
 
 
-def measure(name, client, roots, live_chrome, step):
+def measure(name, calls_count, client, roots, live_chrome, step):
     stop = threading.Event()
     samples = [process_sample(roots, live_chrome)]
 
@@ -178,6 +238,7 @@ def measure(name, client, roots, live_chrome, step):
     observer = threading.Thread(target=sample)
     observer.start()
     timings = []
+    t_all = time.perf_counter()
     try:
         for index, page in enumerate(("first", "second", "third")):
             start = time.perf_counter()
@@ -186,6 +247,7 @@ def measure(name, client, roots, live_chrome, step):
                 raise RuntimeError(f"{name} failed to inspect {page}")
             timings.append(round((time.perf_counter() - start) * 1000, 2))
     finally:
+        total_ms = round((time.perf_counter() - t_all) * 1000, 2)
         stop.set()
         observer.join()
         samples.append(process_sample(roots, live_chrome))
@@ -194,14 +256,42 @@ def measure(name, client, roots, live_chrome, step):
         for _, cpus, _ in samples:
             for pid, cpu in cpus.items():
                 peaks[pid] = max(peaks.get(pid, 0), cpu)
+        task_tok = client.task_tokens()
+        schema_tok = client.schema_tokens
+        total_tok = (
+            {
+                "o200k_base": schema_tok["o200k_base"] + task_tok["o200k_base"],
+                "cl100k_base": schema_tok["cl100k_base"] + task_tok["cl100k_base"],
+            }
+            if schema_tok is not None
+            else None
+        )
         print(json.dumps({
-            "implementation": name, "steps_ok": len(timings), "steps_attempted": 3,
-            "step_ms": timings, "median_ms": statistics.median(timings) if timings else None,
-            "baseline_rss_kib": samples[0][0], "peak_rss_kib": max(s[0] for s in samples),
+            "implementation": name,
+            "calls": calls_count,
+            "steps_ok": len(timings),
+            "steps_attempted": 3,
+            "wall_ms": total_ms,
+            "step_ms": timings,
+            "median_ms": statistics.median(timings) if timings else None,
+            "baseline_rss_kib": samples[0][0],
+            "peak_rss_kib": max(s[0] for s in samples),
             "chrome_processes_peak": max(s[2] for s in samples),
-            "sampled_cpu_seconds": round(sum(cpu - beginning.get(pid, 0) for pid, cpu in peaks.items())
-                                         / os.sysconf("SC_CLK_TCK"), 3),
-            "payload_bytes": client.payload_bytes,
+            "sampled_cpu_seconds": round(
+                sum(cpu - beginning.get(pid, 0) for pid, cpu in peaks.items())
+                / os.sysconf("SC_CLK_TCK"),
+                3,
+            ),
+            "token_measurement": TOKEN_MODE,
+            "tools_count": client.tool_count,
+            "schema_bytes": client.schema_bytes,
+            "schema_tokens": schema_tok,
+            "task_bytes": client.payload_bytes,
+            "task_tokens": task_tok,
+            "total_session_bytes": (client.schema_bytes + client.payload_bytes)
+            if client.schema_bytes is not None
+            else client.payload_bytes,
+            "total_session_tokens": total_tok,
         }), flush=True)
 
 
@@ -222,7 +312,7 @@ try:
             playwright.call("browser_navigate", url=url)
             return json.dumps(playwright.call("browser_snapshot"))
 
-        measure("Playwright MCP (6 MCP calls; 1 tab, 2 reuses)", playwright,
+        measure("Playwright MCP (6 MCP calls; 1 tab, 2 reuses)", 6, playwright,
                 [playwright.process.pid], False, playwright_step)
     finally:
         playwright.close()
@@ -251,27 +341,46 @@ try:
                 browse.call("navigate", tab=direct_tab, url=url)
             return json.dumps(browse.call("snapshot", tab=direct_tab, maxItems=40))
 
-        measure("Browse direct (6 HTTP tool calls; 1 tab, 2 reuses)", browse, relay_pids, True, browse_step)
+        measure("Browse direct (6 HTTP tool calls; 1 tab, 2 reuses)", 6, browse, relay_pids, True, browse_step)
     finally:
         if direct_tab is not None:
             browse.call("tabs", action="close", tab=direct_tab)
 
-    tabrele = Stdio([binary("tabrele-mcp"), "--agent-id", "fixture-benchmark",
-                    "--session-id", uuid.uuid4().hex])
+    tabrele_std = Stdio([binary("tabrele-mcp"), "--agent-id", "fixture-benchmark-std",
+                         "--session-id", uuid.uuid4().hex])
     try:
-        def tabrele_step(index, url):
-            opened = tabrele_call(tabrele, "tabrele_open", url=url, profile=alias)
+        def tabrele_std_step(index, url):
+            opened = tabrele_call(tabrele_std, "tabrele_open", url=url, profile=alias)
             if opened["reused"] != (index != 0):
                 raise RuntimeError("TabRele did not follow the expected tab reuse pattern")
-            return tabrele_call(tabrele, "tabrele_inspect", tab_id=opened["tab_id"], max_items=40)["outline"]
+            return tabrele_call(tabrele_std, "tabrele_inspect", tab_id=opened["tab_id"], max_items=40)["outline"]
 
-        measure("TabRele MCP (6 MCP calls; 1 tab, 2 reuses)", tabrele,
-                [daemon_pid, tabrele.process.pid], True, tabrele_step)
+        measure("TabRele MCP standard (6 MCP calls: open + inspect x3; 1 tab, 2 reuses)", 6,
+                tabrele_std, [daemon_pid, tabrele_std.process.pid], True, tabrele_std_step)
     finally:
         try:
-            tabrele_call(tabrele, "tabrele_session_end")
+            tabrele_call(tabrele_std, "tabrele_session_end")
         finally:
-            tabrele.close()
+            tabrele_std.close()
+
+    tabrele_cmp = Stdio([binary("tabrele-mcp"), "--agent-id", "fixture-benchmark-compound",
+                         "--session-id", uuid.uuid4().hex])
+    try:
+        def tabrele_cmp_step(index, url):
+            opened = tabrele_call(
+                tabrele_cmp, "tabrele_open", url=url, profile=alias, inspect=True, max_items=40
+            )
+            if opened["reused"] != (index != 0):
+                raise RuntimeError("TabRele compound mode did not follow the expected tab reuse pattern")
+            return opened["outline"]
+
+        measure("TabRele MCP compound (3 MCP calls: open(inspect=true) x3; 1 tab, 2 reuses)", 3,
+                tabrele_cmp, [daemon_pid, tabrele_cmp.process.pid], True, tabrele_cmp_step)
+    finally:
+        try:
+            tabrele_call(tabrele_cmp, "tabrele_session_end")
+        finally:
+            tabrele_cmp.close()
 finally:
     fixture.shutdown()
     fixture.server_close()
