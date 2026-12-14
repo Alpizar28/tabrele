@@ -32,7 +32,20 @@ tabrele setup
 1. Checking Chrome, `systemd --user`, and upstream `browse` availability.
 2. Defining your profile aliases and security policies in `~/.config/tabrele/tabrele.toml`.
 3. Installing the `systemd --user` unit (`tabreled.service`).
-4. Opt-in registering `tabrele-mcp` into OpenCode or Codex (always creating a timestamped `.bak.<epoch>` backup first and preserving existing MCP servers).
+4. Opt-in registering `tabrele-mcp` into OpenCode (`type: "local"`, array `command`) or Codex (always creating a timestamped `.bak.<epoch>` backup first and preserving existing MCP servers).
+
+## Linking Real Chrome Profiles
+
+1. Inspect existing Chrome profile display names (without touching cookies or sessions):
+   ```bash
+   tabrele profiles discover
+   ```
+2. Generate a pairing code against TabRele's isolated relay (`127.0.0.1:19989`):
+   ```bash
+   tabrele pair
+   ```
+3. In each Chrome profile's **browse** extension options (**Advanced**), set Relay address to `127.0.0.1:19989`, enter the pairing code, and enable **Name this browser after its profile** under **Labs**.
+4. Verify live connections with `tabrele status` and `tabrele profiles discover`, then link any browser ID if needed via `tabrele profiles link <ALIAS> <BROWSER_ID>`.
 
 ## Safe Uninstallation
 

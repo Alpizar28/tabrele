@@ -17,8 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Updated default quotas to `3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL, `1800s` lease TTL, background open, and mandatory personal tab protection.
   - Added duplicate tab detection, active-form (`form_dirty`) protection, mutual exclusion (`pending_operation`), abandoned lease recovery, and background reaper tasks.
 - **M3 (`tabrele-mcp`, `tabrele-cli`, `scripts/`, `skills/`):**
-  - Implemented 12-tool compact `tabrele-mcp` server via `rmcp 3.13` with structured error hints and a 3-strike retry-loop guard.
-  - Implemented full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup).
+  - Implemented 12-tool compact `tabrele-mcp` server via `rmcp 3.13` with structured error hints, natural-language profile selection in `tabrele_open`, and 3-strike retry-loop guard.
+  - Implemented full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `pair`, `profiles` incl. `discover`/`link`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup and OpenCode v2.5.1 array-command format).
+  - Added diacritic-aware NL profile matching, strict per-session isolation for concurrent sessions sharing an `agent_id`, proactive relay startup, and `UserLent` tab reconciliation.
+  - Verified live `systemd --user` persistence, global OpenCode `✓ tabrele connected`, and 3-way comparable benchmarks (Playwright MCP vs Browse v0.4.0 vs TabRele) in `benchmarks/RESULTS.md`.
   - Added `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/test-install-uninstall.sh`, `scripts/e2e-browse-real.sh`, and documentation (`docs/installation.md`, `docs/cli-reference.md`, `docs/mcp-reference.md`).
 - **M4 (`tabrele-core`, `tabreled`, `benchmarks/`):**
   - Implemented `http(s)` URL validation, sensitive data redaction in SQLite audits and rotating logs, per-agent rate limiting, response/request size caps, untrusted web content wrappers, and ADR-0004 relay isolation.

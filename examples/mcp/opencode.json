@@ -2,8 +2,9 @@
   "mcp": {
     "servers": {
       "tabrele": {
-        "command": "tabrele-mcp",
-        "args": ["--config", "~/.config/tabrele/tabrele.toml"]
+        "type": "local",
+        "command": ["tabrele-mcp", "--agent-id", "opencode"],
+        "enabled": true
       }
     }
   }

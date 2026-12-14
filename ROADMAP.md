@@ -23,7 +23,8 @@
 - [x] Compact 12-tool `tabrele-mcp` (`rmcp 3.13`) with loop guard and structured error hints.
 - [x] Full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup).
 - [x] Idempotent `scripts/install.sh`, safe `scripts/uninstall.sh`, updated `skills/tabrele/SKILL.md`, and client examples.
-- [ ] Interactive GUI verification with real dual-profile Chrome extension pairing across OpenCode, Codex, Claude Code, and Cursor.
+- [x] Global OpenCode v2.5.1 integration (`✓ tabrele connected`), `systemd --user` live verification, and multi-session concurrency verified against `tabreled`.
+- [ ] Interactive GUI verification with real dual/quad-profile Chrome extension pairing across OpenCode, Codex, Claude Code, and Cursor.
 
 ## M4 — Security, Stability & Benchmarks (Implemented on `feat/full-implementation`)
 - [x] Per-profile security policies (`allow`, `read-only`, `confirm`, `deny`), URL validation, rate limiting, and redacted rotating logs/audits.

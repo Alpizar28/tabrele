@@ -79,10 +79,10 @@ See [docs/installation.md](docs/installation.md) for systemd service setup, Open
 ## Measured Performance Highlights
 
 From [benchmarks/RESULTS.md](benchmarks/RESULTS.md) (Ubuntu x86_64, `rustc 1.100.1`):
-- **MCP context footprint:** `tabrele-mcp` exposes 12 tools in `7,087 bytes` vs `53,827 bytes` in direct upstream `browse` (**7.6x smaller**).
-- **Tab reuse:** `80.0%` tab reuse (`2` open tabs across `10` repetitive requests to 2 origins).
-- **Memory:** `~7.8 MiB` RSS (`tabreled`) + `~6.4 MiB` RSS (`tabrele-mcp`).
-- **Orchestration overhead:** `3.03 µs` domain routing (`50` rules), `59.89 µs` tab acquire (`200` tabs).
+- **MCP context footprint:** `tabrele-mcp` exposes 12 tools in `7,191 bytes` vs `20,331 bytes` (Playwright MCP) and `53,827 bytes` (direct `browse` OpenCode surface).
+- **Memory footprint:** `25,224 KiB` (~24.6 MiB) combined RSS (`tabreled` + `browse serve` + `tabrele-mcp`) vs `152,016 KiB` (~148.5 MiB) for Playwright MCP Node process alone.
+- **Tab reuse (simulated `MockAdapter`):** `80.0%` tab reuse (`2` open tabs across `10` repetitive requests to 2 origins).
+- **Orchestration overhead (Criterion):** `3.03 µs` domain routing (`50` rules), `59.89 µs` tab acquire (`200` tabs).
 
 ---
 

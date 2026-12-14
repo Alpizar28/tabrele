@@ -15,12 +15,15 @@ Global flags available on all subcommands:
 | `tabrele doctor` | Inspect Chrome, `systemd --user`, upstream `browse`, socket/token, and bypass risks |
 | `tabrele config validate [PATH]` | Validate TOML schema, loopback binding, quotas, and routing conflicts |
 | `tabrele profiles list` | List configured/live profiles and connection states |
+| `tabrele profiles discover` | Read local Chrome `Local State` display names (no cookies/tokens) and live connected browsers |
+| `tabrele profiles link <ALIAS> <BROWSER_ID>` | Bind a live relay browser ID to a configured TabRele profile alias |
 | `tabrele profiles add <ALIAS> --name <NAME> ...` | Register a new profile alias with policy and tags |
 | `tabrele profiles rename <OLD> <NEW>` | Rename profile alias while preserving stable ID and rules |
-| `tabrele profiles connect <ALIAS>` / `disconnect <ALIAS>` | Update/probe profile connection state |
+| `tabrele profiles connect <ALIAS>` / `disconnect <ALIAS>` | Verify live profile connection (returns `PROFILE_OFFLINE` with pairing hint if disconnected) or disconnect |
 | `tabrele profiles remove <ALIAS>` | Remove a profile alias |
 | `tabrele profiles revoke <ALIAS> [--undo]` | Revoke or restore agent access to a profile |
-| `tabrele profiles resolve <QUERY_OR_URL>` | Deterministically resolve domain rule or NL query (flags ambiguity) |
+| `tabrele profiles resolve <QUERY_OR_URL>` | Deterministically resolve domain rule or NL query (diacritic-aware, flags ambiguity) |
+| `tabrele pair [ARGS...]` | Run `browse pair` inside TabRele's isolated relay sandbox (`127.0.0.1:19989`) |
 | `tabrele tabs list` | List managed tabs and user-lent tabs |
 | `tabrele tabs cleanup [--all-idle]` | Reap expired or idle non-dirty agent tabs safely |
 | `tabrele sessions list` | List tracked agent orchestration sessions |
