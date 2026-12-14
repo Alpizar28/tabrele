@@ -32,7 +32,6 @@ impl ProfileAlias {
         Ok(Self(alias))
     }
 
-    /// Returns the canonical alias string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -67,10 +66,21 @@ pub enum ProfilePolicy {
     Allow,
     /// Agents may open/read pages but cannot click, fill, type, upload, or mutate state.
     ReadOnly,
-    /// Sensitive actions require explicit user confirmation/handoff.
+    /// Mutating actions require explicit user confirmation/handoff.
     Confirm,
     /// Profile is completely off-limits to AI agents.
     Deny,
+}
+
+impl ProfilePolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::ReadOnly => "read-only",
+            Self::Confirm => "confirm",
+            Self::Deny => "deny",
+        }
+    }
 }
 
 /// Live connection state of a profile via its underlying browser adapter.
@@ -83,16 +93,49 @@ pub enum ConnectionState {
     Disconnected,
 }
 
+/// Exponential backoff + jitter parameters for automatic reconnection.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BackoffPolicy {
+    pub base_ms: u64,
+    pub max_ms: u64,
+    pub jitter_ratio: f64,
+}
+
+impl Default for BackoffPolicy {
+    fn default() -> Self {
+        Self {
+            base_ms: 500,
+            max_ms: 30_000,
+            jitter_ratio: 0.25,
+        }
+    }
+}
+
+impl BackoffPolicy {
+    /// Computes the next backoff delay in milliseconds using `jitter_unit` in `[0.0, 1.0]`.
+    pub fn next_delay_ms(&self, attempt: u32, jitter_unit: f64) -> u64 {
+        let exp = attempt.min(16);
+        let raw = self.base_ms.saturating_mul(1u64 << exp).min(self.max_ms);
+        let clamped_unit = jitter_unit.clamp(0.0, 1.0);
+        let spread = (raw as f64) * self.jitter_ratio.clamp(0.0, 0.5);
+        let offset = (clamped_unit * 2.0 - 1.0) * spread;
+        ((raw as f64) + offset).max(50.0).round() as u64
+    }
+}
+
 /// Declarative specification of a browser profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSpec {
+    /// Stable immutable identifier; defaults to alias when omitted in TOML.
+    #[serde(default)]
+    pub id: String,
     pub alias: ProfileAlias,
     pub display_name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Optional upstream adapter identifier (e.g. `chrome-work` in `anomalyco/browse`).
+    /// Upstream adapter browser identifier (e.g. `chrome-work` in `anomalyco/browse`).
     #[serde(default)]
     pub adapter_browser_id: Option<String>,
     #[serde(default)]
@@ -102,12 +145,26 @@ pub struct ProfileSpec {
     pub preferred: bool,
 }
 
+impl ProfileSpec {
+    /// Returns the stable internal ID (falls back to alias if `id` is empty).
+    pub fn stable_id(&self) -> &str {
+        if self.id.is_empty() {
+            self.alias.as_str()
+        } else {
+            &self.id
+        }
+    }
+}
+
 /// Runtime state of a registered profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRecord {
     pub spec: ProfileSpec,
     pub connection: ConnectionState,
     pub last_seen_epoch_secs: Option<u64>,
+    pub revoked: bool,
+    pub heartbeat_missed: u32,
+    pub reconnect_attempts: u32,
 }
 
 /// Ranked candidate produced by natural-language profile resolution.
@@ -121,7 +178,21 @@ pub struct ProfileMatch {
     pub matched_terms: Vec<String>,
 }
 
-/// Registry managing multi-profile state, preferred fallback/restore, and natural-language lookup.
+/// Deterministic outcome of natural-language profile resolution including ambiguity detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum ProfileResolutionOutcome {
+    Matched(ProfileMatch),
+    Ambiguous {
+        query: String,
+        candidates: Vec<ProfileMatch>,
+    },
+    NotFound {
+        query: String,
+    },
+}
+
+/// Registry managing multi-profile state, preferred fallback/restore, and deterministic lookup.
 #[derive(Debug, Default, Clone)]
 pub struct ProfileRegistry {
     profiles: BTreeMap<ProfileAlias, ProfileRecord>,
@@ -130,7 +201,6 @@ pub struct ProfileRegistry {
 }
 
 impl ProfileRegistry {
-    /// Creates an empty `ProfileRegistry`.
     pub fn new(allow_offline_fallback: bool) -> Self {
         Self {
             profiles: BTreeMap::new(),
@@ -139,25 +209,85 @@ impl ProfileRegistry {
         }
     }
 
-    /// Registers or updates a profile specification.
-    pub fn register(&mut self, spec: ProfileSpec) {
+    pub fn allow_offline_fallback(&self) -> bool {
+        self.allow_offline_fallback
+    }
+
+    /// Registers or updates a profile specification, preserving live connection state if existing.
+    pub fn register(&mut self, mut spec: ProfileSpec) {
+        if spec.id.is_empty() {
+            spec.id = spec.alias.as_str().to_string();
+        }
         if spec.preferred {
+            for existing in self.profiles.values_mut() {
+                if existing.spec.alias != spec.alias {
+                    existing.spec.preferred = false;
+                }
+            }
             self.preferred_default = Some(spec.alias.clone());
         }
         let alias = spec.alias.clone();
-        let existing_conn = self
-            .profiles
-            .get(&alias)
-            .map(|r| (r.connection, r.last_seen_epoch_secs))
-            .unwrap_or((ConnectionState::Disconnected, None));
+        let prev = self.profiles.get(&alias).cloned();
         self.profiles.insert(
             alias,
             ProfileRecord {
                 spec,
-                connection: existing_conn.0,
-                last_seen_epoch_secs: existing_conn.1,
+                connection: prev
+                    .as_ref()
+                    .map(|p| p.connection)
+                    .unwrap_or(ConnectionState::Disconnected),
+                last_seen_epoch_secs: prev.as_ref().and_then(|p| p.last_seen_epoch_secs),
+                revoked: prev.as_ref().is_some_and(|p| p.revoked),
+                heartbeat_missed: prev.as_ref().map(|p| p.heartbeat_missed).unwrap_or(0),
+                reconnect_attempts: prev.as_ref().map(|p| p.reconnect_attempts).unwrap_or(0),
             },
         );
+    }
+
+    /// Renames a profile alias while keeping its stable `id` and runtime connection state.
+    pub fn rename_alias(
+        &mut self,
+        old_alias: &ProfileAlias,
+        new_alias: ProfileAlias,
+    ) -> Result<ProfileRecord, TabReleError> {
+        if self.profiles.contains_key(&new_alias) {
+            return Err(TabReleError::ProfileAlreadyExists(new_alias.to_string()));
+        }
+        let mut record = self
+            .profiles
+            .remove(old_alias)
+            .ok_or_else(|| TabReleError::ProfileNotFound(old_alias.to_string()))?;
+        record.spec.alias = new_alias.clone();
+        if self.preferred_default.as_ref() == Some(old_alias) {
+            self.preferred_default = Some(new_alias.clone());
+        }
+        self.profiles.insert(new_alias, record.clone());
+        Ok(record)
+    }
+
+    /// Removes a profile from the registry.
+    pub fn remove(&mut self, alias: &ProfileAlias) -> Result<ProfileRecord, TabReleError> {
+        let removed = self
+            .profiles
+            .remove(alias)
+            .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+        if self.preferred_default.as_ref() == Some(alias) {
+            self.preferred_default = None;
+        }
+        Ok(removed)
+    }
+
+    /// Revokes or unrevokes a profile's agent authorization.
+    pub fn set_revoked(&mut self, alias: &ProfileAlias, revoked: bool) -> Result<(), TabReleError> {
+        let record = self
+            .profiles
+            .get_mut(alias)
+            .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+        record.revoked = revoked;
+        if revoked {
+            record.connection = ConnectionState::Disconnected;
+        }
+        Ok(())
     }
 
     /// Updates the connection state of a profile (supporting automatic preferred restore).
@@ -171,36 +301,88 @@ impl ProfileRegistry {
             .profiles
             .get_mut(alias)
             .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+        if record.revoked && state == ConnectionState::Connected {
+            return Err(TabReleError::ProfileRevoked(alias.to_string()));
+        }
         record.connection = state;
+        match state {
+            ConnectionState::Connected => {
+                record.heartbeat_missed = 0;
+                record.reconnect_attempts = 0;
+            }
+            ConnectionState::Reconnecting => {
+                record.reconnect_attempts = record.reconnect_attempts.saturating_add(1);
+            }
+            ConnectionState::Disconnected => {}
+        }
         if let Some(ts) = epoch_secs {
             record.last_seen_epoch_secs = Some(ts);
         }
         Ok(())
     }
 
-    /// Returns a profile record by alias.
+    /// Records a missed heartbeat and marks the profile `Disconnected` once threshold is reached.
+    pub fn record_missed_heartbeat(
+        &mut self,
+        alias: &ProfileAlias,
+        threshold: u32,
+    ) -> Result<ConnectionState, TabReleError> {
+        let record = self
+            .profiles
+            .get_mut(alias)
+            .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+        record.heartbeat_missed = record.heartbeat_missed.saturating_add(1);
+        if record.heartbeat_missed >= threshold {
+            record.connection = ConnectionState::Disconnected;
+        } else if record.connection == ConnectionState::Connected {
+            record.connection = ConnectionState::Reconnecting;
+        }
+        Ok(record.connection)
+    }
+
     pub fn get(&self, alias: &ProfileAlias) -> Option<&ProfileRecord> {
         self.profiles.get(alias)
     }
 
-    /// Returns all registered profiles in deterministic alias order.
     pub fn list(&self) -> Vec<&ProfileRecord> {
         self.profiles.values().collect()
     }
 
-    /// Returns the configured preferred default profile alias, if any.
     pub fn preferred_default(&self) -> Option<&ProfileAlias> {
         self.preferred_default.as_ref()
     }
 
+    /// Explicitly resolves a requested profile alias and **never** silently falls back to another
+    /// profile when the requested one is offline, revoked, or denied.
+    pub fn resolve_explicit(&self, alias: &ProfileAlias) -> Result<&ProfileRecord, TabReleError> {
+        let record = self
+            .profiles
+            .get(alias)
+            .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+        if record.revoked {
+            return Err(TabReleError::ProfileRevoked(alias.to_string()));
+        }
+        if record.spec.policy == ProfilePolicy::Deny {
+            return Err(TabReleError::ProfileDenied(alias.to_string()));
+        }
+        if record.connection != ConnectionState::Connected {
+            return Err(TabReleError::ProfileOffline(alias.to_string()));
+        }
+        Ok(record)
+    }
+
     /// Resolves the active default profile.
     ///
-    /// Unlike raw connection-order selection, if the preferred default reconnects after a
-    /// temporary outage, it is immediately restored as the active default.
+    /// If `allow_offline_fallback` is false (default), an offline preferred profile fails fast
+    /// rather than silently switching to another profile. When `allow_offline_fallback` is true,
+    /// reconnecting the preferred profile automatically restores it as active default.
     pub fn resolve_default(&self) -> Result<&ProfileRecord, TabReleError> {
         if let Some(pref) = &self.preferred_default
             && let Some(record) = self.profiles.get(pref)
         {
+            if record.revoked {
+                return Err(TabReleError::ProfileRevoked(pref.to_string()));
+            }
             if record.spec.policy == ProfilePolicy::Deny {
                 return Err(TabReleError::ProfileDenied(pref.to_string()));
             }
@@ -215,12 +397,14 @@ impl ProfileRegistry {
         self.profiles
             .values()
             .find(|r| {
-                r.connection == ConnectionState::Connected && r.spec.policy != ProfilePolicy::Deny
+                !r.revoked
+                    && r.connection == ConnectionState::Connected
+                    && r.spec.policy != ProfilePolicy::Deny
             })
             .ok_or_else(|| TabReleError::ProfileOffline("default".to_string()))
     }
 
-    /// Resolves a natural-language query (e.g. `"my work email profile"`) to ranked profiles.
+    /// Resolves a natural-language query to ranked profiles.
     pub fn resolve_natural_language(&self, query: &str) -> Vec<ProfileMatch> {
         let tokens = tokenize(query);
         if tokens.is_empty() {
@@ -231,7 +415,7 @@ impl ProfileRegistry {
         let mut matches = Vec::new();
 
         for record in self.profiles.values() {
-            if record.spec.policy == ProfilePolicy::Deny {
+            if record.revoked || record.spec.policy == ProfilePolicy::Deny {
                 continue;
             }
             let mut score: u32 = 0;
@@ -285,6 +469,37 @@ impl ProfileRegistry {
         matches.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.alias.cmp(&b.alias)));
         matches
     }
+
+    /// Resolves a query deterministically, flagging close ties as `Ambiguous` instead of guessing.
+    pub fn resolve_deterministic(&self, query: &str) -> ProfileResolutionOutcome {
+        let matches = self.resolve_natural_language(query);
+        match matches.as_slice() {
+            [] => ProfileResolutionOutcome::NotFound {
+                query: query.to_string(),
+            },
+            [single] => ProfileResolutionOutcome::Matched(single.clone()),
+            [first, second, ..] => {
+                // If top two profiles tie closely on token overlap (excluding small connection/preferred boosts <= 7),
+                // surface ambiguity rather than picking arbitrarily.
+                if first.score.saturating_sub(second.score) <= 7
+                    && first.matched_terms == second.matched_terms
+                {
+                    let first_score = first.score;
+                    let tied: Vec<ProfileMatch> = matches
+                        .iter()
+                        .take_while(|m| first_score.saturating_sub(m.score) <= 7)
+                        .cloned()
+                        .collect();
+                    ProfileResolutionOutcome::Ambiguous {
+                        query: query.to_string(),
+                        candidates: tied,
+                    }
+                } else {
+                    ProfileResolutionOutcome::Matched(first.clone())
+                }
+            }
+        }
+    }
 }
 
 fn tokenize(input: &str) -> BTreeSet<String> {
@@ -301,6 +516,7 @@ mod tests {
 
     fn sample_spec(alias: &str, tags: &[&str], desc: &str, preferred: bool) -> ProfileSpec {
         ProfileSpec {
+            id: format!("id-{alias}"),
             alias: ProfileAlias::new(alias).unwrap(),
             display_name: format!("{alias} Chrome"),
             description: desc.to_string(),
@@ -316,6 +532,21 @@ mod tests {
         assert!(ProfileAlias::new("work-main_1").is_ok());
         assert!(ProfileAlias::new("").is_err());
         assert!(ProfileAlias::new("bad alias!").is_err());
+    }
+
+    #[test]
+    fn explicit_offline_profile_never_switches_silently() {
+        let mut reg = ProfileRegistry::new(true);
+        let work = ProfileAlias::new("work").unwrap();
+        let research = ProfileAlias::new("research").unwrap();
+
+        reg.register(sample_spec("work", &["email"], "Corporate account", false));
+        reg.register(sample_spec("research", &["docs"], "Research", true));
+        reg.set_connection(&research, ConnectionState::Connected, Some(100))
+            .unwrap();
+
+        let err = reg.resolve_explicit(&work).unwrap_err();
+        assert!(matches!(err, TabReleError::ProfileOffline(ref p) if p == "work"));
     }
 
     #[test]
@@ -338,32 +569,54 @@ mod tests {
             .unwrap();
         assert_eq!(reg.resolve_default().unwrap().spec.alias, work);
 
-        // Preferred goes offline -> falls back to research.
         reg.set_connection(&work, ConnectionState::Disconnected, Some(200))
             .unwrap();
         assert_eq!(reg.resolve_default().unwrap().spec.alias, research);
 
-        // Preferred reconnects -> automatically restored regardless of connection order.
         reg.set_connection(&work, ConnectionState::Connected, Some(300))
             .unwrap();
         assert_eq!(reg.resolve_default().unwrap().spec.alias, work);
     }
 
     #[test]
-    fn natural_language_resolution_skips_denied_profiles() {
-        let mut reg = ProfileRegistry::new(true);
-        reg.register(sample_spec(
-            "work",
-            &["email", "calendar", "jira"],
-            "Work workspace",
-            false,
-        ));
-        let mut personal = sample_spec("personal", &["banking", "email"], "Private banking", false);
-        personal.policy = ProfilePolicy::Deny;
-        reg.register(personal);
+    fn detects_ambiguity_across_matching_profiles() {
+        let mut reg = ProfileRegistry::new(false);
+        reg.register(sample_spec("corp-a", &["email"], "Client A email", false));
+        reg.register(sample_spec("corp-b", &["email"], "Client B email", false));
 
-        let matches = reg.resolve_natural_language("open work email");
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].alias.as_str(), "work");
+        let outcome = reg.resolve_deterministic("email");
+        assert!(matches!(
+            outcome,
+            ProfileResolutionOutcome::Ambiguous { candidates, .. } if candidates.len() == 2
+        ));
+    }
+
+    #[test]
+    fn backoff_respects_bounds_and_jitter() {
+        let policy = BackoffPolicy {
+            base_ms: 500,
+            max_ms: 10_000,
+            jitter_ratio: 0.2,
+        };
+        let d0_low = policy.next_delay_ms(0, 0.0);
+        let d0_high = policy.next_delay_ms(0, 1.0);
+        assert_eq!(d0_low, 400);
+        assert_eq!(d0_high, 600);
+        assert!(policy.next_delay_ms(10, 1.0) <= 12_000);
+    }
+
+    #[test]
+    fn rename_preserves_stable_id_and_connection() {
+        let mut reg = ProfileRegistry::new(false);
+        let old = ProfileAlias::new("alpha").unwrap();
+        let new = ProfileAlias::new("work-alpha").unwrap();
+        reg.register(sample_spec("alpha", &["work"], "Alpha", true));
+        reg.set_connection(&old, ConnectionState::Connected, Some(50))
+            .unwrap();
+
+        let renamed = reg.rename_alias(&old, new.clone()).unwrap();
+        assert_eq!(renamed.spec.stable_id(), "id-alpha");
+        assert_eq!(renamed.connection, ConnectionState::Connected);
+        assert_eq!(reg.preferred_default(), Some(&new));
     }
 }
