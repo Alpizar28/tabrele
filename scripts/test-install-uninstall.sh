@@ -29,12 +29,20 @@ INSTALL_ARGS=("$@")
 if [[ ${#INSTALL_ARGS[@]} -eq 0 ]]; then
   INSTALL_ARGS=(--from-source)
 fi
-"$REPO_ROOT/scripts/install.sh" "${INSTALL_ARGS[@]}" --bin-dir "$XDG_BIN_HOME"
+"$REPO_ROOT/scripts/install.sh" "${INSTALL_ARGS[@]}" --bin-dir "$XDG_BIN_HOME" --install-skills
 
 for bin in tabrele tabreled tabrele-mcp; do
   test -x "$XDG_BIN_HOME/$bin"
 done
 test -f "$XDG_CONFIG_HOME/tabrele/tabrele.toml"
+for skill_dir in \
+  "$HOME/.opencode/skills/tabrele" \
+  "$HOME/.codex/skills/tabrele" \
+  "$HOME/.claude/skills/tabrele" \
+  "$HOME/.agents/skills/tabrele"
+do
+  test -f "$skill_dir/SKILL.md"
+done
 
 # 2. Idempotent re-install preserves custom config
 echo "# custom-marker" >> "$XDG_CONFIG_HOME/tabrele/tabrele.toml"

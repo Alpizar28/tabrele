@@ -14,6 +14,7 @@ TARBALL=""
 EXPECTED_SHA256=""
 RELEASE_TAG=""
 INSTALL_SKILLS=0
+TARBALL_SKILL_FILE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -66,6 +67,11 @@ install_from_tarball() {
     fi
     install -m 755 "$found" "$BIN_DIR/$bin"
   done
+  local bundled_skill
+  bundled_skill="$(find "$tmp_ext" -type f -name "SKILL.md" | head -n 1 || true)"
+  if [[ -n "$bundled_skill" ]]; then
+    TARBALL_SKILL_FILE="$bundled_skill"
+  fi
 }
 
 if [[ "$MODE" = "tarball" ]]; then
@@ -112,7 +118,14 @@ if [[ ! -f "$CONFIG_DIR/tabrele.toml" ]]; then
   "$BIN_DIR/tabrele" --config "$CONFIG_DIR/tabrele.toml" init >/dev/null
 fi
 
-if [[ "$INSTALL_SKILLS" -eq 1 && -f "$REPO_ROOT/skills/tabrele/SKILL.md" ]]; then
+SKILL_SRC=""
+if [[ -n "$TARBALL_SKILL_FILE" && -f "$TARBALL_SKILL_FILE" ]]; then
+  SKILL_SRC="$TARBALL_SKILL_FILE"
+elif [[ -f "$REPO_ROOT/skills/tabrele/SKILL.md" ]]; then
+  SKILL_SRC="$REPO_ROOT/skills/tabrele/SKILL.md"
+fi
+
+if [[ "$INSTALL_SKILLS" -eq 1 && -n "$SKILL_SRC" ]]; then
   for skill_dir in \
     "$HOME/.opencode/skills/tabrele" \
     "$HOME/.codex/skills/tabrele" \
@@ -120,7 +133,7 @@ if [[ "$INSTALL_SKILLS" -eq 1 && -f "$REPO_ROOT/skills/tabrele/SKILL.md" ]]; the
     "$HOME/.agents/skills/tabrele"
   do
     mkdir -p "$skill_dir"
-    cp "$REPO_ROOT/skills/tabrele/SKILL.md" "$skill_dir/SKILL.md"
+    cp "$SKILL_SRC" "$skill_dir/SKILL.md"
   done
   echo "Installed TabRele Agent Skill to OpenCode, Codex, Claude Code, and Agents skill dirs."
 fi

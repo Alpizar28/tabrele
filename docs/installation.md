@@ -5,6 +5,25 @@
 - **For building from source:** Rust `1.89+` (`cargo`, `rustfmt`, `clippy`) and a C compiler (`gcc`/`cc` for bundled SQLite).
 - **For live Chrome orchestration:** Google Chrome or Chromium, `systemd --user` (optional for background service), and the pinned upstream `anomalyco/browse v0.4.0` binary.
 
+## Installing Pinned Upstream `anomalyco/browse v0.4.0`
+
+TabRele executes Chrome automation through the pinned upstream [`anomalyco/browse`](https://github.com/anomalyco/browse) relay (`v0.4.0`, commit `196ff200874e29f9b571d7ccef8b7d2e37bea760`). Note that Ubuntu/Debian ships `/usr/bin/browse -> xdg-open`, which TabRele ignores—install the real binary to `~/.local/bin/browse`:
+
+```bash
+mkdir -p ~/.local/bin
+# Option A: Extract the pinned npm package binary (@opencode/browse-linux-x64@0.4.0)
+TMP_BROWSE="$(mktemp -d)"
+npm pack @opencode/browse-linux-x64@0.4.0 --pack-destination "$TMP_BROWSE" >/dev/null
+tar -xzf "$TMP_BROWSE"/opencode-browse-linux-x64-0.4.0.tgz -C "$TMP_BROWSE"
+install -m 755 "$TMP_BROWSE/package/bin/browse" ~/.local/bin/browse
+rm -rf "$TMP_BROWSE"
+
+# Verify exact upstream version:
+~/.local/bin/browse --version   # should print 0.4.0
+```
+
+*(Alternatively, build from source from `https://github.com/anomalyco/browse` at tag `v0.4.0` / commit `196ff200874e29f9b571d7ccef8b7d2e37bea760` and place the compiled binary at `~/.local/bin/browse`.)*
+
 ## Option 1: Install from Source (`scripts/install.sh`)
 
 ```bash

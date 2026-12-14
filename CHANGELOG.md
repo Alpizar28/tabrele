@@ -10,12 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added & Fixed (Hardening & Release Candidate)
 
 - **Daemon Stability & Hardening (`tabreled`):**
-  - Added `PendingOpGuard` RAII cancellation safety, `form_dirty` reset on successful `navigate` and failed form actions, and 2-tick debounced stale ghost lease pruning + orphan agent tab tracking/cleanup (`tabrele tabs cleanup --orphans`).
-  - Verified underlying `BrowseAdapter` HTTP socket drop upon request timeout (`browse_adapter_cancels_underlying_http_request_on_timeout`) and added a 100-op concurrent 4-profile stress/orphan/lease test.
-- **UX, 4-Client MCP & Release Tooling (`tabrele-cli`, `tabrele-mcp`, `scripts/`):**
+  - Added `PendingOpGuard` RAII cancellation barrier that keeps `pending_operation = true` until a post-cancellation `list_tabs` reconciliation probe confirms adapter settlement, `form_dirty` reset on successful `navigate` and failed form actions, and 2-tick debounced stale ghost lease pruning + orphan agent tab tracking/cleanup (`tabrele tabs cleanup --orphans`, CLI-admin restricted with fresh pre-cleanup sync).
+  - Enforced owner-agent matching on `sessions.stop` (preventing cross-agent `session_id` closes even with `force=true`), verified underlying `BrowseAdapter` HTTP socket drop upon request timeout (`browse_adapter_cancels_underlying_http_request_on_timeout`), and added a 100-op concurrent 4-profile stress/orphan/lease test.
+- **Efficiency, 4-Client MCP & Release Tooling (`tabrele-cli`, `tabrele-mcp`, `scripts/`):**
+  - Added optional compound `inspect=true` (`max_items`) on `tabrele_open` and `tabrele_act` without adding extra tools, cutting the 3-page navigation+inspection benchmark from 6/9 MCP calls to **3 MCP calls** (`-50%`).
   - Extended `tabrele mcp-configure` and `tabrele doctor` for all 4 major MCP clients (`opencode`, `codex`, `claude`, `cursor`) with timestamped `.bak` backups and read-only orphan daemon/relay process detection.
-  - Added `--release <TAG>` (SHA-256 verified) and `--install-skills` to `scripts/install.sh` plus safe idempotent updater `scripts/update.sh`, animated synthetic demo `assets/demo.gif`, and pre-release support in `.github/workflows/release.yml`.
-  - Documented live 108-op real Chrome stress + apples-to-apples real-page benchmarks in `benchmarks/RESULTS.md`.
+  - Added `--release <TAG>` (SHA-256 verified), bundled `SKILL.md` extraction in tarballs, and `--install-skills` to `scripts/install.sh` plus safe idempotent updater `scripts/update.sh`, animated synthetic demo `assets/demo.gif`, and pre-release support in `.github/workflows/release.yml`.
+  - Documented live 108-op real Chrome stress and `tiktoken` (`o200k_base` / `cl100k_base`) apples-to-apples real-page benchmarks in `benchmarks/RESULTS.md`.
 
 ### Added (M1–M4 Implementation Sprint)
 

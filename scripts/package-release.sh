@@ -24,8 +24,9 @@ fi
 PKG="tabrele-${TAG}-${TARGET}"
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
-mkdir -p "$OUT" "$STAGING/$PKG"
+mkdir -p "$OUT" "$STAGING/$PKG/skills/tabrele"
 cp "$BUILD_DIR"/{tabrele,tabreled,tabrele-mcp} LICENSE NOTICE "$STAGING/$PKG/"
+cp skills/tabrele/SKILL.md "$STAGING/$PKG/skills/tabrele/SKILL.md"
 strip "$STAGING/$PKG"/{tabrele,tabreled,tabrele-mcp}
 tar -C "$STAGING" -czf "$OUT/$PKG.tar.gz" "$PKG"
 (cd "$OUT" && sha256sum "$PKG.tar.gz" > SHA256SUMS)
