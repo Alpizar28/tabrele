@@ -1,10 +1,23 @@
+mod doctor;
+mod mcp_config;
+mod service;
+mod setup;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
-use tabrele_browser_adapters::{UPSTREAM_BROWSE_COMMIT, UPSTREAM_BROWSE_VERSION};
-use tabrele_core::{DomainRouter, ProfileAlias, ProfileRegistry, TabReleConfig};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{Shell, generate};
+use serde_json::{Value, json};
+use tabrele_core::{
+    DaemonClient, DomainRouter, ProfileAlias, ProfilePolicy, ProfileRegistry, TabReleConfig,
+    default_config_path, default_log_dir, default_socket_path, default_token_path,
+};
+
+use crate::doctor::run_doctor;
+use crate::mcp_config::{McpClientTarget, configure_mcp_client};
+use crate::service::{control_service, install_service};
+use crate::setup::{default_starter_config, run_interactive_setup};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -13,49 +26,172 @@ use tabrele_core::{DomainRouter, ProfileAlias, ProfileRegistry, TabReleConfig};
     about = "Your browser. Your profiles. Your agents. Local browser orchestration CLI."
 )]
 struct Cli {
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Path to tabrele.toml configuration file.
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Path to tabreled Unix domain socket.
+    #[arg(long, global = true, value_name = "PATH")]
+    socket: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Inspect local toolchain, Chrome, systemd --user, and upstream browse readiness.
-    Doctor,
-    /// Configuration validation and inspection commands.
-    Config {
-        #[command(subcommand)]
-        action: ConfigAction,
+    /// Create an initial XDG tabrele.toml configuration without overwriting existing files.
+    Init {
+        #[arg(long)]
+        force: bool,
     },
-    /// Profile registry and natural-language / domain routing commands.
+    /// Interactive guided setup for profiles, systemd --user service, and opt-in MCP clients.
+    Setup {
+        #[arg(long)]
+        non_interactive: bool,
+    },
+    /// Query live daemon status and profile/tab summary.
+    Status,
+    /// Inspect local toolchain, Chrome, systemd --user, relay, and permissions.
+    Doctor,
+    /// Manage browser profiles and natural-language / domain routing.
     Profiles {
         #[command(subcommand)]
         action: ProfilesAction,
     },
+    /// Inspect and clean up managed browser tabs.
+    Tabs {
+        #[command(subcommand)]
+        action: TabsAction,
+    },
+    /// Inspect and stop agent orchestration sessions.
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
+    },
+    /// Configuration validation commands.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Manage the systemd --user background service for tabreled.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// View recent daemon logs.
+    Logs {
+        #[arg(long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// Generate shell autocompletion scripts.
+    Completions {
+        #[arg(value_enum)]
+        shell: ShellArg,
+    },
+    /// Safely opt-in configure OpenCode or Codex MCP entry (creates backup before edit).
+    McpConfigure {
+        #[arg(long, value_enum)]
+        agent: AgentArg,
+        #[arg(long)]
+        config_path: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ShellArg {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AgentArg {
+    Opencode,
+    Codex,
 }
 
 #[derive(Debug, Subcommand)]
 enum ConfigAction {
-    /// Validate a tabrele.toml configuration file.
     Validate {
         #[arg(value_name = "PATH")]
-        path: PathBuf,
+        path: Option<PathBuf>,
     },
 }
 
 #[derive(Debug, Subcommand)]
 enum ProfilesAction {
-    /// List configured browser profiles from a config file.
-    List {
-        #[arg(long, value_name = "PATH")]
-        config: PathBuf,
+    List,
+    Add {
+        alias: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        tags: Vec<String>,
+        #[arg(long)]
+        browser_id: Option<String>,
+        #[arg(long, default_value = "allow")]
+        policy: String,
+        #[arg(long)]
+        preferred: bool,
     },
-    /// Resolve a URL or natural-language query to a target profile.
+    Rename {
+        old_alias: String,
+        new_alias: String,
+    },
+    Connect {
+        alias: String,
+    },
+    Disconnect {
+        alias: String,
+    },
+    Remove {
+        alias: String,
+    },
+    Revoke {
+        alias: String,
+        #[arg(long)]
+        undo: bool,
+    },
     Resolve {
-        #[arg(long, value_name = "PATH")]
-        config: PathBuf,
         #[arg(value_name = "QUERY_OR_URL")]
         input: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum TabsAction {
+    List,
+    Cleanup {
+        #[arg(long)]
+        all_idle: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionsAction {
+    List,
+    Stop { session_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    Install {
+        #[arg(long)]
+        enable: bool,
+    },
+    Start,
+    Stop,
+    Restart,
+    Status,
 }
 
 fn load_config(path: &Path) -> anyhow::Result<TabReleConfig> {
@@ -64,110 +200,330 @@ fn load_config(path: &Path) -> anyhow::Result<TabReleConfig> {
     TabReleConfig::from_toml_str(&raw).map_err(Into::into)
 }
 
-fn check_cmd(bin: &str, args: &[&str]) -> Option<String> {
-    Command::new(bin)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+fn daemon_client(socket_override: Option<&Path>) -> DaemonClient {
+    let sock = socket_override
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_socket_path);
+    DaemonClient::new(sock, default_token_path())
 }
 
-fn detect_upstream_browse() -> String {
-    if let Ok(path) = std::env::var("TABRELE_BROWSE_BIN")
-        && !path.is_empty()
-    {
-        return format!("configured via TABRELE_BROWSE_BIN ({path})");
-    }
-    if let Ok(target) = std::fs::read_link("/usr/bin/browse")
-        && target.to_string_lossy().contains("xdg-open")
-    {
-        return "not found in PATH (/usr/bin/browse is Debian's xdg-open symlink)".to_string();
-    }
-    match check_cmd("browse", &["--version"]) {
-        Some(v) => format!("found ({v})"),
-        None => "not found in PATH".to_string(),
+async fn call_daemon(
+    socket_override: Option<&Path>,
+    method: &str,
+    params: Value,
+) -> anyhow::Result<Value> {
+    let client = daemon_client(socket_override);
+    let resp = client.call("cli-admin", None, method, params).await?;
+    if resp.ok {
+        Ok(resp.result.unwrap_or(Value::Null))
+    } else if let Some(err) = resp.error {
+        anyhow::bail!("{} ({}): {}", err.message, err.error_code, err.hint);
+    } else {
+        anyhow::bail!("daemon returned unknown error");
     }
 }
 
-fn run_doctor() {
-    println!("TabRele Doctor (v{})", env!("CARGO_PKG_VERSION"));
-    println!(
-        "Pinned upstream adapter target: anomalyco/browse v{UPSTREAM_BROWSE_VERSION} ({})",
-        &UPSTREAM_BROWSE_COMMIT[..12]
-    );
-    println!(
-        "  - Chrome: {}",
-        check_cmd("google-chrome", &["--version"])
-            .or_else(|| check_cmd("chromium", &["--version"]))
-            .unwrap_or_else(|| "not found".to_string())
-    );
-    println!(
-        "  - systemd --user: {}",
-        check_cmd("systemctl", &["--user", "is-system-running"])
-            .unwrap_or_else(|| "unavailable".to_string())
-    );
-    println!("  - upstream browse: {}", detect_upstream_browse());
-    println!(
-        "  - opencode: {}",
-        check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string())
-    );
+fn print_value(val: &Value, json_mode: bool) -> anyhow::Result<()> {
+    if json_mode {
+        println!("{}", serde_json::to_string(val)?);
+    } else {
+        println!("{}", serde_json::to_string_pretty(val)?);
+    }
+    Ok(())
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let cfg_path = cli.config.clone().unwrap_or_else(default_config_path);
+    let sock_ref = cli.socket.as_deref();
+
     match cli.command {
+        Commands::Init { force } => {
+            if cfg_path.exists() && !force {
+                anyhow::bail!(
+                    "config already exists at {} (pass --force to overwrite)",
+                    cfg_path.display()
+                );
+            }
+            if let Some(parent) = cfg_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let cfg = default_starter_config();
+            std::fs::write(&cfg_path, cfg.to_toml_pretty()?)?;
+            let out = json!({ "initialized": cfg_path.display().to_string() });
+            print_value(&out, cli.json)?;
+        }
+        Commands::Setup { non_interactive } => {
+            run_interactive_setup(&cfg_path, non_interactive)?;
+        }
+        Commands::Status => {
+            let val = call_daemon(sock_ref, "status", json!({})).await?;
+            print_value(&val, cli.json)?;
+        }
         Commands::Doctor => {
-            run_doctor();
+            let report = run_doctor(Some(&cfg_path), sock_ref);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("TabRele Doctor (v{})", report.tabrele_version);
+                println!("Pinned upstream adapter target: {}", report.pinned_upstream);
+                println!("  - Chrome: {}", report.chrome);
+                println!("  - systemd --user: {}", report.systemd_user);
+                println!("  - upstream browse: {}", report.upstream_browse);
+                println!("  - opencode: {}", report.opencode);
+                println!(
+                    "  - config: {} (valid={})",
+                    report.config_path, report.config_valid
+                );
+                println!(
+                    "  - daemon socket present: {}, token present: {}",
+                    report.daemon_socket_present, report.daemon_token_present
+                );
+                for w in report.warnings {
+                    println!("  ! WARNING: {w}");
+                }
+            }
         }
         Commands::Config {
             action: ConfigAction::Validate { path },
         } => {
-            let cfg = load_config(&path)?;
-            println!(
-                "Valid config: {} profile(s), {} domain rule(s), quotas: {}/agent, {} global",
-                cfg.profiles.len(),
-                cfg.routing.len(),
-                cfg.quotas.max_tabs_per_agent,
-                cfg.quotas.max_tabs_global
-            );
+            let target = path.unwrap_or(cfg_path);
+            let cfg = load_config(&target)?;
+            let out = json!({
+                "valid": true,
+                "path": target.display().to_string(),
+                "profiles": cfg.profiles.len(),
+                "routing_rules": cfg.routing.len(),
+                "quotas": cfg.quotas,
+            });
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                println!(
+                    "Valid config: {} profile(s), {} domain rule(s), quotas: {}/agent, {} global",
+                    cfg.profiles.len(),
+                    cfg.routing.len(),
+                    cfg.quotas.max_tabs_per_agent,
+                    cfg.quotas.max_tabs_global
+                );
+            }
         }
         Commands::Profiles { action } => match action {
-            ProfilesAction::List { config } => {
-                let cfg = load_config(&config)?;
-                let mut reg = ProfileRegistry::new(cfg.daemon.allow_offline_fallback);
-                for p in cfg.profiles {
-                    reg.register(p);
-                }
-                for rec in reg.list() {
-                    println!(
-                        "{}\tpolicy={:?}\tpreferred={}\t{}",
-                        rec.spec.alias, rec.spec.policy, rec.spec.preferred, rec.spec.display_name
-                    );
+            ProfilesAction::List => {
+                if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
+                    let val = call_daemon(sock_ref, "profiles.list", json!({})).await?;
+                    print_value(&val, cli.json)?;
+                } else {
+                    let cfg = load_config(&cfg_path)?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&cfg.profiles)?);
+                    } else {
+                        for p in cfg.profiles {
+                            println!(
+                                "{}\tpolicy={}\tpreferred={}\t{}",
+                                p.alias,
+                                p.policy.as_str(),
+                                p.preferred,
+                                p.display_name
+                            );
+                        }
+                    }
                 }
             }
-            ProfilesAction::Resolve { config, input } => {
-                let cfg = load_config(&config)?;
-                let mut reg = ProfileRegistry::new(cfg.daemon.allow_offline_fallback);
-                let mut preferred: Option<ProfileAlias> = None;
-                for p in cfg.profiles {
-                    if p.preferred {
-                        preferred = Some(p.alias.clone());
-                    }
-                    reg.register(p);
-                }
-
-                if input.contains("://") || input.contains('.') {
-                    let router = DomainRouter::new(cfg.routing)?;
-                    let decision = router.resolve(&input, None, preferred.as_ref())?;
-                    println!("{}", serde_json::to_string_pretty(&decision)?);
+            ProfilesAction::Add {
+                alias,
+                name,
+                description,
+                tags,
+                browser_id,
+                policy,
+                preferred,
+            } => {
+                let pol = match policy.as_str() {
+                    "read-only" => ProfilePolicy::ReadOnly,
+                    "confirm" => ProfilePolicy::Confirm,
+                    "deny" => ProfilePolicy::Deny,
+                    _ => ProfilePolicy::Allow,
+                };
+                let val = call_daemon(
+                    sock_ref,
+                    "profiles.add",
+                    json!({
+                        "alias": alias,
+                        "display_name": name,
+                        "description": description,
+                        "tags": tags,
+                        "adapter_browser_id": browser_id,
+                        "policy": pol,
+                        "preferred": preferred,
+                    }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Rename {
+                old_alias,
+                new_alias,
+            } => {
+                let val = call_daemon(
+                    sock_ref,
+                    "profiles.rename",
+                    json!({ "old_alias": old_alias, "new_alias": new_alias }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Connect { alias } => {
+                let val =
+                    call_daemon(sock_ref, "profiles.connect", json!({ "alias": alias })).await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Disconnect { alias } => {
+                let val =
+                    call_daemon(sock_ref, "profiles.disconnect", json!({ "alias": alias })).await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Remove { alias } => {
+                let val =
+                    call_daemon(sock_ref, "profiles.remove", json!({ "alias": alias })).await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Revoke { alias, undo } => {
+                let val = call_daemon(
+                    sock_ref,
+                    "profiles.revoke",
+                    json!({ "alias": alias, "revoked": !undo }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
+            ProfilesAction::Resolve { input } => {
+                if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
+                    let val = call_daemon(sock_ref, "profiles.resolve", json!({ "query": input }))
+                        .await?;
+                    print_value(&val, cli.json)?;
                 } else {
-                    let matches = reg.resolve_natural_language(&input);
-                    println!("{}", serde_json::to_string_pretty(&matches)?);
+                    let cfg = load_config(&cfg_path)?;
+                    let mut reg = ProfileRegistry::new(cfg.daemon.allow_offline_fallback);
+                    let mut preferred: Option<ProfileAlias> = None;
+                    for p in cfg.profiles {
+                        if p.preferred {
+                            preferred = Some(p.alias.clone());
+                        }
+                        reg.register(p);
+                    }
+                    if input.contains("://") || input.contains('.') {
+                        let router = DomainRouter::new(cfg.routing)?;
+                        let decision = router.resolve(&input, None, preferred.as_ref())?;
+                        println!("{}", serde_json::to_string_pretty(&decision)?);
+                    } else {
+                        let matches = reg.resolve_natural_language(&input);
+                        println!("{}", serde_json::to_string_pretty(&matches)?);
+                    }
                 }
             }
         },
+        Commands::Tabs { action } => match action {
+            TabsAction::List => {
+                let val = call_daemon(
+                    sock_ref,
+                    "tabs.list",
+                    json!({ "all_internal": true, "limit": 100 }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
+            TabsAction::Cleanup { all_idle } => {
+                let val =
+                    call_daemon(sock_ref, "tabs.cleanup", json!({ "all_idle": all_idle })).await?;
+                print_value(&val, cli.json)?;
+            }
+        },
+        Commands::Sessions { action } => match action {
+            SessionsAction::List => {
+                let val = call_daemon(sock_ref, "sessions.list", json!({})).await?;
+                print_value(&val, cli.json)?;
+            }
+            SessionsAction::Stop { session_id } => {
+                let val = call_daemon(
+                    sock_ref,
+                    "sessions.stop",
+                    json!({ "session_id": session_id }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
+        },
+        Commands::Service { action } => match action {
+            ServiceAction::Install { enable } => {
+                let p = install_service(enable)?;
+                let out = json!({ "installed": p.display().to_string(), "enabled": enable });
+                print_value(&out, cli.json)?;
+            }
+            ServiceAction::Start => {
+                let out = control_service("start")?;
+                println!("tabreled service started: {out}");
+            }
+            ServiceAction::Stop => {
+                let out = control_service("stop")?;
+                println!("tabreled service stopped: {out}");
+            }
+            ServiceAction::Restart => {
+                let out = control_service("restart")?;
+                println!("tabreled service restarted: {out}");
+            }
+            ServiceAction::Status => {
+                let out = control_service("status")?;
+                println!("{out}");
+            }
+        },
+        Commands::Logs { lines } => {
+            let log_path = default_log_dir().join("tabreled.log");
+            if !log_path.exists() {
+                println!("No logs yet at {}", log_path.display());
+            } else {
+                let content = std::fs::read_to_string(&log_path)?;
+                let all: Vec<&str> = content.lines().collect();
+                let start = all.len().saturating_sub(lines);
+                for line in &all[start..] {
+                    println!("{line}");
+                }
+            }
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            let s = match shell {
+                ShellArg::Bash => Shell::Bash,
+                ShellArg::Zsh => Shell::Zsh,
+                ShellArg::Fish => Shell::Fish,
+            };
+            generate(s, &mut cmd, "tabrele", &mut std::io::stdout());
+        }
+        Commands::McpConfigure {
+            agent,
+            config_path,
+            dry_run,
+        } => {
+            let target = match agent {
+                AgentArg::Opencode => McpClientTarget::OpenCode,
+                AgentArg::Codex => McpClientTarget::Codex,
+            };
+            let (path, backup, preview) =
+                configure_mcp_client(target, config_path.as_deref(), dry_run)?;
+            if dry_run {
+                println!("Dry-run for {}:\n{preview}", path.display());
+            } else {
+                println!(
+                    "Updated {} (backup: {})",
+                    path.display(),
+                    backup
+                        .map(|b| b.display().to_string())
+                        .unwrap_or_else(|| "none (new file)".to_string())
+                );
+            }
+        }
     }
+
     Ok(())
 }
