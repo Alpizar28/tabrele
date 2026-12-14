@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="TabRele Logo">
+  <rect width="128" height="128" rx="24" fill="#111317"/>
+  <rect x="20" y="28" width="88" height="72" rx="10" stroke="#2D333B" stroke-width="2.5" fill="#161A20"/>
+  <path d="M22 44H106" stroke="#2D333B" stroke-width="2"/>
+  <rect x="28" y="32" width="22" height="10" rx="3" fill="#14B8A6"/>
+  <rect x="54" y="32" width="22" height="10" rx="3" fill="#2D333B"/>
+  <rect x="80" y="32" width="20" height="10" rx="3" fill="#2D333B"/>
+  <circle cx="44" cy="72" r="7" fill="#F8FAFC"/>
+  <circle cx="84" cy="60" r="6" fill="#2DD4BF"/>
+  <circle cx="84" cy="84" r="6" fill="#14B8A6"/>
+  <path d="M51 70L78 61M51 74L78 83" stroke="#2DD4BF" stroke-width="3" stroke-linecap="round"/>
+</svg>

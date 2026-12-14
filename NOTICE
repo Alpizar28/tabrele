@@ -1,0 +1,18 @@
+NOTICE
+
+TabRele (https://github.com/Alpizar28/tabrele) is licensed under the MIT License.
+
+Upstream Attribution & Integrations
+-----------------------------------
+
+TabRele integrates with and builds upon the local browser relay protocol of:
+
+- anomalyco/browse
+  Repository: https://github.com/anomalyco/browse
+  Pinned reference version: v0.4.0 (commit 196ff200874e29f9b571d7ccef8b7d2e37bea760)
+  License: MIT License
+  Copyright (c) 2025 opencode
+
+TabRele is an independent project and is not affiliated with or endorsed by Anomaly / OpenCode.
+All third-party Rust crate dependencies are governed by their respective open-source licenses
+as declared in Cargo.toml and Cargo.lock.
