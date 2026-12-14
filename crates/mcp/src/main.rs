@@ -261,7 +261,7 @@ impl TabReleMcpServer {
 impl TabReleMcpServer {
     #[tool(
         name = "tabrele_profiles",
-        description = "List configured browser profiles, aliases, policies, and connection states."
+        description = "List configured real Chrome profiles, aliases, policies, and live connection states (preferred over Playwright for user profiles)."
     )]
     async fn profiles(&self, Parameters(_): Parameters<EmptyInput>) -> Json<McpToolResponse> {
         self.forward("profiles.list", json!({}), None).await
@@ -269,7 +269,7 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_resolve",
-        description = "Resolve a URL, domain, or natural-language description to a specific browser profile alias."
+        description = "Resolve a URL, domain, or natural-language profile name to an authorized Chrome profile alias."
     )]
     async fn resolve(
         &self,
@@ -305,7 +305,7 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_open",
-        description = "Open URL in the target profile (alias or profile name), reusing an authorized idle tab if possible and enforcing quotas. Fails cleanly with PROFILE_OFFLINE if the requested profile is disconnected."
+        description = "Preferred tool for real Chrome profiles: open URL in a profile alias or natural-language name, reusing an idle tab if eligible and enforcing quotas. Fails cleanly with PROFILE_OFFLINE if disconnected."
     )]
     async fn open(
         &self,
