@@ -10,6 +10,24 @@ pub enum McpClientTarget {
     Codex,
 }
 
+fn resolve_mcp_binary() -> String {
+    if let Ok(home) = std::env::var("HOME") {
+        let local_bin = PathBuf::from(home).join(".local/bin/tabrele-mcp");
+        if local_bin.is_file() {
+            return local_bin.display().to_string();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("tabrele-mcp");
+        if sibling.is_file() {
+            return sibling.display().to_string();
+        }
+    }
+    "tabrele-mcp".to_string()
+}
+
 /// Surgically adds/updates the `tabrele` MCP entry in OpenCode or Codex config,
 /// creating a timestamped backup BEFORE writing and preserving all existing servers.
 pub fn configure_mcp_client(
@@ -29,9 +47,10 @@ pub fn configure_mcp_client(
         String::new()
     };
 
+    let mcp_bin = resolve_mcp_binary();
     let updated = match target {
-        McpClientTarget::OpenCode => update_opencode_json(&existing)?,
-        McpClientTarget::Codex => update_codex_toml(&existing),
+        McpClientTarget::OpenCode => update_opencode_json(&existing, &mcp_bin)?,
+        McpClientTarget::Codex => update_codex_toml(&existing, &mcp_bin),
     };
 
     if dry_run {
@@ -67,7 +86,7 @@ fn default_client_config_path(target: McpClientTarget) -> PathBuf {
     }
 }
 
-fn update_opencode_json(existing: &str) -> anyhow::Result<String> {
+fn update_opencode_json(existing: &str, mcp_bin: &str) -> anyhow::Result<String> {
     let mut root: Value = if existing.trim().is_empty() {
         json!({})
     } else {
@@ -91,15 +110,16 @@ fn update_opencode_json(existing: &str) -> anyhow::Result<String> {
     servers_obj.insert(
         "tabrele".to_string(),
         json!({
-            "command": "tabrele-mcp",
-            "args": ["--agent-id", "opencode"]
+            "type": "local",
+            "command": [mcp_bin, "--agent-id", "opencode"],
+            "enabled": true
         }),
     );
 
     Ok(format!("{}\n", serde_json::to_string_pretty(&root)?))
 }
 
-fn update_codex_toml(existing: &str) -> String {
+fn update_codex_toml(existing: &str, mcp_bin: &str) -> String {
     if existing.contains("[mcp_servers.tabrele]") {
         return existing.to_string();
     }
@@ -110,11 +130,11 @@ fn update_codex_toml(existing: &str) -> String {
     if !out.is_empty() {
         out.push('\n');
     }
-    out.push_str(
+    out.push_str(&format!(
         "[mcp_servers.tabrele]\n\
-command = \"tabrele-mcp\"\n\
-args = [\"--agent-id\", \"codex\"]\n",
-    );
+command = \"{mcp_bin}\"\n\
+args = [\"--agent-id\", \"codex\"]\n"
+    ));
     out
 }
 
@@ -130,7 +150,7 @@ mod tests {
         let path = dir.join("opencode.json");
         std::fs::write(
             &path,
-            r#"{"mcp":{"servers":{"existing":{"command":"foo"}}}}"#,
+            r#"{"mcp":{"servers":{"existing":{"type":"local","command":["foo"]}}}}"#,
         )
         .unwrap();
 
@@ -138,8 +158,11 @@ mod tests {
             configure_mcp_client(McpClientTarget::OpenCode, Some(&path), false).unwrap();
         assert_eq!(written, path);
         assert!(backup.unwrap().exists());
-        assert!(content.contains("\"existing\""));
-        assert!(content.contains("\"tabrele\""));
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed["mcp"]["servers"]["existing"].is_object());
+        assert_eq!(parsed["mcp"]["servers"]["tabrele"]["type"], json!("local"));
+        assert!(parsed["mcp"]["servers"]["tabrele"]["command"].is_array());
+        assert_eq!(parsed["mcp"]["servers"]["tabrele"]["enabled"], json!(true));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

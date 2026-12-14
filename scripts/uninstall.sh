@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active tabreled.service >/dev/null 2>&1; then
+if [[ "${TABRELE_SKIP_SYSTEMCTL:-0}" != "1" ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active tabreled.service >/dev/null 2>&1; then
   systemctl --user stop tabreled.service || true
   systemctl --user disable tabreled.service || true
 fi

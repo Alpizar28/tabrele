@@ -28,6 +28,8 @@ After=network.target graphical-session.target\n\
 \n\
 [Service]\n\
 Type=simple\n\
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin\n\
+Environment=TABRELE_BROWSE_BIN=%h/.local/bin/browse\n\
 ExecStart={tabreled_bin} --config {config_path}\n\
 Restart=on-failure\n\
 RestartSec=3\n\

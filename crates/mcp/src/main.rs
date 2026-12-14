@@ -109,7 +109,7 @@ struct TabsListInput {
 struct OpenTabInput {
     /// Target http:// or https:// URL.
     url: String,
-    /// Optional exact profile alias (if omitted, domain routing + default applies).
+    /// Optional profile alias or natural-language profile name (e.g. "work", "research", "docs").
     #[serde(default)]
     profile: Option<String>,
 }
@@ -305,7 +305,7 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_open",
-        description = "Resolve profile, reuse an authorized idle tab or open a background tab under quota limits, and navigate to URL."
+        description = "Open URL in the target profile (alias or profile name), reusing an authorized idle tab if possible and enforcing quotas. Fails cleanly with PROFILE_OFFLINE if the requested profile is disconnected."
     )]
     async fn open(
         &self,

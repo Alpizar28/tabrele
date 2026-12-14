@@ -9,9 +9,10 @@ use anyhow::Context;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
 use serde_json::{Value, json};
+use tabrele_browser_adapters::{BrowseAdapter, BrowseAdapterConfig};
 use tabrele_core::{
-    DaemonClient, DomainRouter, ProfileAlias, ProfilePolicy, ProfileRegistry, TabReleConfig,
-    default_config_path, default_log_dir, default_socket_path, default_token_path,
+    BrowserAdapter, DaemonClient, DomainRouter, ProfileAlias, ProfilePolicy, ProfileRegistry,
+    TabReleConfig, default_config_path, default_log_dir, default_socket_path, default_token_path,
 };
 
 use crate::doctor::run_doctor;
@@ -93,6 +94,11 @@ enum Commands {
         #[arg(value_enum)]
         shell: ShellArg,
     },
+    /// Pair a Chrome profile extension with TabRele's isolated relay (supports --list / --revoke).
+    Pair {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Safely opt-in configure OpenCode or Codex MCP entry (creates backup before edit).
     McpConfigure {
         #[arg(long, value_enum)]
@@ -164,6 +170,13 @@ enum ProfilesAction {
     Resolve {
         #[arg(value_name = "QUERY_OR_URL")]
         input: String,
+    },
+    /// Discover local Chrome profile names (no cookies/tokens read) and live relay browser IDs.
+    Discover,
+    /// Link a live adapter browser ID to a configured TabRele profile alias.
+    Link {
+        alias: String,
+        browser_id: String,
     },
 }
 
@@ -423,6 +436,40 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+            ProfilesAction::Discover => {
+                let chrome_profiles = discover_chrome_profile_names();
+                let live_browsers =
+                    if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
+                        let cfg = if cfg_path.exists() {
+                            load_config(&cfg_path)?
+                        } else {
+                            TabReleConfig::default()
+                        };
+                        let adapter = BrowseAdapter::new(BrowseAdapterConfig {
+                            relay_port: cfg.upstream.browse_relay_port,
+                            binary_path: cfg.upstream.browse_binary_path.clone(),
+                            auto_start: false,
+                            ..Default::default()
+                        });
+                        adapter.list_profiles().await.unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                let out = json!({
+                    "chrome_local_profiles": chrome_profiles,
+                    "live_connected_browsers": live_browsers,
+                });
+                print_value(&out, cli.json)?;
+            }
+            ProfilesAction::Link { alias, browser_id } => {
+                let val = call_daemon(
+                    sock_ref,
+                    "profiles.link",
+                    json!({ "alias": alias, "browser_id": browser_id }),
+                )
+                .await?;
+                print_value(&val, cli.json)?;
+            }
         },
         Commands::Tabs { action } => match action {
             TabsAction::List => {
@@ -500,6 +547,24 @@ async fn main() -> anyhow::Result<()> {
             };
             generate(s, &mut cmd, "tabrele", &mut std::io::stdout());
         }
+        Commands::Pair { args } => {
+            let cfg = if cfg_path.exists() {
+                load_config(&cfg_path)?
+            } else {
+                TabReleConfig::default()
+            };
+            let adapter = BrowseAdapter::new(BrowseAdapterConfig {
+                relay_port: cfg.upstream.browse_relay_port,
+                binary_path: cfg.upstream.browse_binary_path,
+                auto_start: false,
+                ..Default::default()
+            });
+            println!(
+                "Running TabRele isolated pairing against relay port {}...",
+                cfg.upstream.browse_relay_port
+            );
+            adapter.run_isolated_pair(&args)?;
+        }
         Commands::McpConfigure {
             agent,
             config_path,
@@ -526,4 +591,39 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn discover_chrome_profile_names() -> Vec<Value> {
+    let home = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => h,
+        _ => return Vec::new(),
+    };
+    let local_state = PathBuf::from(home).join(".config/google-chrome/Local State");
+    let Ok(raw) = std::fs::read_to_string(local_state) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(cache) = parsed
+        .get("profile")
+        .and_then(|p| p.get("info_cache"))
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (dir, info) in cache {
+        let name = info.get("name").and_then(Value::as_str).unwrap_or(dir);
+        let given = info
+            .get("gaia_given_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        out.push(json!({
+            "profile_dir": dir,
+            "display_name": name,
+            "given_name": given,
+        }));
+    }
+    out
 }

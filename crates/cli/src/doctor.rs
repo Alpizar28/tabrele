@@ -30,6 +30,28 @@ fn check_cmd(bin: &str, args: &[&str]) -> Option<String> {
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
 }
 
+fn check_systemd_user() -> String {
+    let sys_state = Command::new("systemctl")
+        .args(["--user", "is-system-running"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+        .filter(|s| !s.is_empty());
+    let svc_state = Command::new("systemctl")
+        .args(["--user", "is-active", "tabreled.service"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+        .filter(|s| !s.is_empty());
+    match (sys_state, svc_state) {
+        (Some(sys), Some(svc)) => format!("{sys} (tabreled.service: {svc})"),
+        (Some(sys), None) => sys,
+        _ => "unavailable".to_string(),
+    }
+}
+
 pub fn detect_upstream_browse() -> String {
     if let Ok(path) = std::env::var("TABRELE_BROWSE_BIN")
         && !path.is_empty()
@@ -115,8 +137,7 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         chrome: check_cmd("google-chrome", &["--version"])
             .or_else(|| check_cmd("chromium", &["--version"]))
             .unwrap_or_else(|| "not found".to_string()),
-        systemd_user: check_cmd("systemctl", &["--user", "is-system-running"])
-            .unwrap_or_else(|| "unavailable".to_string()),
+        systemd_user: check_systemd_user(),
         upstream_browse: detect_upstream_browse(),
         opencode: check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string()),
         config_path: cfg_path.display().to_string(),
