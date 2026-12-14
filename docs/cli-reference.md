@@ -27,7 +27,7 @@ Global flags available on all subcommands:
 | `tabrele tabs list` | List managed tabs and user-lent tabs |
 | `tabrele tabs cleanup [--all-idle]` | Reap expired or idle non-dirty agent tabs safely |
 | `tabrele sessions list` | List tracked agent orchestration sessions |
-| `tabrele sessions stop <SESSION_ID>` | Stop session and clean up its non-dirty, non-pinned tabs |
+| `tabrele sessions stop <SESSION_ID> [--force]` | Stop session and clean up its non-pinned tabs (`--force` closes form-dirty agent tabs) |
 | `tabrele service install [--enable]` | Install `~/.config/systemd/user/tabreled.service` |
 | `tabrele service start \| stop \| restart \| status` | Control `tabreled` via `systemctl --user` |
 | `tabrele logs [--lines N]` | Print recent redacted daemon log lines |

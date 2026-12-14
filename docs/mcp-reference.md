@@ -19,12 +19,12 @@ All logs are written to **stderr** so **stdout** stays strictly reserved for JSO
 | `tabrele_connections` | *(none)* | Checks live adapter reachability and per-profile connectivity. |
 | `tabrele_tabs` | *(none)* (`limit`, `offset`) | Paginated list of authorized tabs (`UserPersonal` tabs are never exposed). |
 | `tabrele_open` | `url` (`profile`) | Composite call: validates `http(s)://`, resolves profile without silent cross-profile switch, enforces quotas, reuses idle same-agent tab or opens background tab, and navigates. |
-| `tabrele_release` | `tab_id` (`close`) | Returns tab to pool (`close=false`) or closes owned non-dirty agent tab (`close=true`). Returns `UserLent` tabs without closing. |
+| `tabrele_release` | `tab_id` (`close`, `force`) | Returns tab to pool (`close=false`) or closes owned agent tab (`close=true`, optional `force=true` for form-dirty tabs). Returns `UserLent` tabs without closing. |
 | `tabrele_inspect` | `tab_id` (`max_items`) | Bounded accessibility outline wrapped in `[UNTRUSTED_WEB_CONTENT_START]...[UNTRUSTED_WEB_CONTENT_END]`. |
 | `tabrele_act` | `tab_id`, `kind` (`target`, `value`) | Executes typed action (`click`, `fill`, `type`, `press`, `select`, `hover`, `scroll`, `wait-for`, `navigate`) subject to profile policy. |
 | `tabrele_screenshot` | `tab_id` (`full_page`) | Captures visual screenshot when needed. |
 | `tabrele_handoff` | `tab_id`, `reason` | Pauses and requests human intervention (login, 2FA, captcha, payment, or `confirm` policy). |
-| `tabrele_session_end` | *(none)* | Ends current session and closes its non-dirty, non-pinned agent tabs. |
+| `tabrele_session_end` | *(none)* (`force`) | Ends current session and closes its non-pinned agent tabs (optional `force=true` closes form-dirty tabs). |
 | `tabrele_diagnostics` | *(none)* | Returns adapter health, duplicate tab warnings, active sessions, and redacted audit events. |
 
 ## Built-in Small-Model Protections

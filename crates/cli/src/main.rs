@@ -200,7 +200,11 @@ enum TabsAction {
 #[derive(Debug, Subcommand)]
 enum SessionsAction {
     List,
-    Stop { session_id: String },
+    Stop {
+        session_id: String,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -506,11 +510,11 @@ async fn main() -> anyhow::Result<()> {
                 let val = call_daemon(sock_ref, "sessions.list", json!({})).await?;
                 print_value(&val, cli.json)?;
             }
-            SessionsAction::Stop { session_id } => {
+            SessionsAction::Stop { session_id, force } => {
                 let val = call_daemon(
                     sock_ref,
                     "sessions.stop",
-                    json!({ "session_id": session_id }),
+                    json!({ "session_id": session_id, "force": force }),
                 )
                 .await?;
                 print_value(&val, cli.json)?;

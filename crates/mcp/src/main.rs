@@ -121,6 +121,16 @@ struct ReleaseTabInput {
     /// Close agent tab (true, default) or mark idle in pool for reuse (false).
     #[serde(default)]
     close: Option<bool>,
+    /// Explicitly close even if marked form-dirty (personal/lent/foreign tabs remain protected).
+    #[serde(default)]
+    force: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SessionEndInput {
+    /// Explicitly close even form-dirty tabs owned by this session.
+    #[serde(default)]
+    force: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -322,15 +332,23 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_release",
-        description = "Release a tab back to the idle pool (close=false) or close an owned agent tab (close=true). Never closes personal or lent tabs."
+        description = "Release a tab back to the idle pool (close=false) or close an owned agent tab (close=true). Pass force=true to override form_dirty; personal/lent tabs are never closed."
     )]
     async fn release(
         &self,
-        Parameters(ReleaseTabInput { tab_id, close }): Parameters<ReleaseTabInput>,
+        Parameters(ReleaseTabInput {
+            tab_id,
+            close,
+            force,
+        }): Parameters<ReleaseTabInput>,
     ) -> Json<McpToolResponse> {
         self.forward(
             "tabs.release",
-            json!({ "tab_id": tab_id, "close": close.unwrap_or(true) }),
+            json!({
+                "tab_id": tab_id,
+                "close": close.unwrap_or(true),
+                "force": force.unwrap_or(false),
+            }),
             None,
         )
         .await
@@ -445,12 +463,15 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_session_end",
-        description = "End the current agent session and clean up non-dirty, non-pinned tabs owned by this session."
+        description = "End the current agent session and clean up tabs owned by this session (pass force=true to include form-dirty tabs)."
     )]
-    async fn session_end(&self, Parameters(_): Parameters<EmptyInput>) -> Json<McpToolResponse> {
+    async fn session_end(
+        &self,
+        Parameters(SessionEndInput { force }): Parameters<SessionEndInput>,
+    ) -> Json<McpToolResponse> {
         self.forward(
             "sessions.stop",
-            json!({ "session_id": self.session_id }),
+            json!({ "session_id": self.session_id, "force": force.unwrap_or(false) }),
             None,
         )
         .await
