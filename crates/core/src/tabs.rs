@@ -187,17 +187,24 @@ impl TabPool {
         self.tabs.values().collect()
     }
 
-    /// Returns only tabs visible/authorized to `agent_id` (`Agent` owned by `agent_id` + `UserLent`).
-    /// `UserPersonal` and other agents' tabs are strictly hidden.
-    pub fn list_for_agent(&self, agent_id: &str) -> Vec<&ManagedTab> {
+    /// Returns only tabs visible/authorized to `(agent_id, session_id)` (`Agent` owned by that
+    /// agent/session + `UserLent`). `UserPersonal` and other concurrent sessions' tabs are hidden.
+    pub fn list_for_agent(&self, agent_id: &str, session_id: Option<&str>) -> Vec<&ManagedTab> {
         self.tabs
             .values()
             .filter(|t| match &t.owner {
                 TabOwner::UserPersonal => false,
                 TabOwner::UserLent => true,
                 TabOwner::Agent {
-                    agent_id: owner, ..
-                } => owner == agent_id,
+                    agent_id: owner,
+                    session_id: sid,
+                } => {
+                    owner == agent_id
+                        && match (session_id, sid.as_deref()) {
+                            (Some(req_sid), Some(tab_sid)) => req_sid == tab_sid,
+                            _ => true,
+                        }
+                }
             })
             .collect()
     }
@@ -383,10 +390,11 @@ impl TabPool {
         })
     }
 
-    /// Validates whether `requester_agent_id` may control/mutate `tab_id` (exclusivity & ownership).
+    /// Validates whether `(requester_agent_id, requester_session_id)` may control/mutate `tab_id`.
     pub fn authorize_use(
         &self,
         requester_agent_id: &str,
+        requester_session_id: Option<&str>,
         tab_id: &str,
     ) -> Result<(), TabReleError> {
         let tab = self
@@ -407,14 +415,27 @@ impl TabPool {
                     Ok(())
                 }
             }
-            TabOwner::Agent { agent_id, .. } if agent_id != requester_agent_id => {
-                Err(TabReleError::TabNotOwnedByAgent {
-                    tab_id: tab_id.to_string(),
-                    owner: agent_id.clone(),
-                    requester: requester_agent_id.to_string(),
-                })
-            }
-            TabOwner::Agent { .. } => {
+            TabOwner::Agent {
+                agent_id,
+                session_id,
+            } => {
+                if agent_id != requester_agent_id {
+                    return Err(TabReleError::TabNotOwnedByAgent {
+                        tab_id: tab_id.to_string(),
+                        owner: agent_id.clone(),
+                        requester: requester_agent_id.to_string(),
+                    });
+                }
+                if let (Some(req_sid), Some(tab_sid)) =
+                    (requester_session_id, session_id.as_deref())
+                    && req_sid != tab_sid
+                {
+                    return Err(TabReleError::TabNotOwnedByAgent {
+                        tab_id: tab_id.to_string(),
+                        owner: format!("{agent_id}:{tab_sid}"),
+                        requester: format!("{requester_agent_id}:{req_sid}"),
+                    });
+                }
                 if tab.pending_operation {
                     Err(TabReleError::TabBusy {
                         tab_id: tab_id.to_string(),
@@ -426,11 +447,12 @@ impl TabPool {
         }
     }
 
-    /// Validates whether `requester_agent_id` is allowed to close `tab_id`.
-    /// Never allows closing `UserPersonal` or `UserLent` tabs or another agent's tabs.
+    /// Validates whether `(requester_agent_id, requester_session_id)` is allowed to close `tab_id`.
+    /// Never allows closing `UserPersonal` or `UserLent` tabs or another agent/session's tabs.
     pub fn authorize_close(
         &self,
         requester_agent_id: &str,
+        requester_session_id: Option<&str>,
         tab_id: &str,
     ) -> Result<(), TabReleError> {
         let tab = self
@@ -444,14 +466,27 @@ impl TabPool {
                     tab_id: tab_id.to_string(),
                 })
             }
-            TabOwner::Agent { agent_id, .. } if agent_id != requester_agent_id => {
-                Err(TabReleError::TabNotOwnedByAgent {
-                    tab_id: tab_id.to_string(),
-                    owner: agent_id.clone(),
-                    requester: requester_agent_id.to_string(),
-                })
-            }
-            TabOwner::Agent { .. } => {
+            TabOwner::Agent {
+                agent_id,
+                session_id,
+            } => {
+                if agent_id != requester_agent_id {
+                    return Err(TabReleError::TabNotOwnedByAgent {
+                        tab_id: tab_id.to_string(),
+                        owner: agent_id.clone(),
+                        requester: requester_agent_id.to_string(),
+                    });
+                }
+                if let (Some(req_sid), Some(tab_sid)) =
+                    (requester_session_id, session_id.as_deref())
+                    && req_sid != tab_sid
+                {
+                    return Err(TabReleError::TabNotOwnedByAgent {
+                        tab_id: tab_id.to_string(),
+                        owner: format!("{agent_id}:{tab_sid}"),
+                        requester: format!("{requester_agent_id}:{req_sid}"),
+                    });
+                }
                 if tab.pending_operation {
                     return Err(TabReleError::TabBusy {
                         tab_id: tab_id.to_string(),
@@ -674,10 +709,10 @@ mod tests {
         });
 
         assert!(matches!(
-            pool.authorize_close("agent-a", "user-1"),
+            pool.authorize_close("agent-a", Some("s1"), "user-1"),
             Err(TabReleError::PersonalTabProtected { .. })
         ));
-        assert!(pool.list_for_agent("agent-a").is_empty());
+        assert!(pool.list_for_agent("agent-a", Some("s1")).is_empty());
 
         let mut dirty = agent_tab(
             "dirty-1",
@@ -733,5 +768,42 @@ mod tests {
 
         let abandoned = pool.collect_abandoned_leases(2000);
         assert_eq!(abandoned.len(), 2);
+    }
+
+    #[test]
+    fn isolates_concurrent_sessions_sharing_same_agent_id() {
+        let mut pool = TabPool::new(TabQuotaConfig::default());
+        pool.upsert(agent_tab(
+            "t-s1",
+            "opencode",
+            Some("sess-1"),
+            "work",
+            "github.com",
+            TabState::Idle,
+            10,
+        ));
+        pool.upsert(agent_tab(
+            "t-s2",
+            "opencode",
+            Some("sess-2"),
+            "work",
+            "github.com",
+            TabState::Idle,
+            11,
+        ));
+
+        assert_eq!(pool.list_for_agent("opencode", Some("sess-1")).len(), 1);
+        assert!(
+            pool.authorize_use("opencode", Some("sess-1"), "t-s1")
+                .is_ok()
+        );
+        assert!(matches!(
+            pool.authorize_use("opencode", Some("sess-1"), "t-s2"),
+            Err(TabReleError::TabNotOwnedByAgent { .. })
+        ));
+        assert!(matches!(
+            pool.authorize_close("opencode", Some("sess-1"), "t-s2"),
+            Err(TabReleError::TabNotOwnedByAgent { .. })
+        ));
     }
 }

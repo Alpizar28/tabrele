@@ -173,6 +173,47 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 let _ = st.store.upsert_profile_record(&updated);
             }
         }
+        drop(st);
+
+        // Reconcile user-lent tabs reported by the live adapter so agents can work in lent tabs.
+        if let Ok(live_tabs) = self.adapter.list_tabs().await {
+            let mut st = self.state.lock().await;
+            let aliases_by_browser: HashMap<String, ProfileAlias> = st
+                .registry
+                .list()
+                .into_iter()
+                .map(|r| {
+                    let bid = r
+                        .spec
+                        .adapter_browser_id
+                        .clone()
+                        .unwrap_or_else(|| r.spec.alias.as_str().to_string());
+                    (bid, r.spec.alias.clone())
+                })
+                .collect();
+
+            for lt in live_tabs {
+                if matches!(lt.owner, TabOwner::UserLent)
+                    && let Some(alias) = aliases_by_browser.get(&lt.browser_id).cloned()
+                {
+                    st.pool.upsert(ManagedTab {
+                        id: lt.tab_id,
+                        profile: alias,
+                        origin: extract_host(&lt.url),
+                        url: lt.url,
+                        title: lt.title,
+                        owner: TabOwner::UserLent,
+                        state: TabState::Idle,
+                        pinned_keep_open: true,
+                        form_dirty: false,
+                        pending_operation: false,
+                        group_label: None,
+                        lease_expires_epoch_secs: None,
+                        last_used_epoch_secs: now,
+                    });
+                }
+            }
+        }
     }
 
     /// Reclaims idle non-dirty agent tabs and abandoned leases safely.
@@ -246,17 +287,24 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                     .await
             }
             "profiles.revoke" => self.op_profiles_revoke(agent_id, params, now).await,
+            "profiles.link" => self.op_profiles_link(agent_id, params, now).await,
             "profiles.resolve" => self.op_profiles_resolve(params).await,
-            "tabs.list" => self.op_tabs_list(agent_id, params).await,
+            "tabs.list" => self.op_tabs_list(agent_id, session_id, params).await,
             "tabs.open" => self.op_tabs_open(agent_id, session_id, params, now).await,
             "tabs.release" => {
                 self.op_tabs_release(agent_id, session_id, params, now)
                     .await
             }
             "tabs.cleanup" => self.op_tabs_cleanup(agent_id, params, now).await,
-            "tabs.inspect" => self.op_tabs_inspect(agent_id, params, now).await,
+            "tabs.inspect" => {
+                self.op_tabs_inspect(agent_id, session_id, params, now)
+                    .await
+            }
             "tabs.act" => self.op_tabs_act(agent_id, session_id, params, now).await,
-            "tabs.screenshot" => self.op_tabs_screenshot(agent_id, params, now).await,
+            "tabs.screenshot" => {
+                self.op_tabs_screenshot(agent_id, session_id, params, now)
+                    .await
+            }
             "tabs.handoff" => {
                 self.op_tabs_handoff(agent_id, session_id, params, now)
                     .await
@@ -495,6 +543,24 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         )?;
+
+        if self.adapter.name() != "mock" && target_state == ConnectionState::Connected {
+            self.sync_adapter_state().await;
+            let st = self.state.lock().await;
+            let rec = st
+                .registry
+                .get(&alias)
+                .cloned()
+                .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?;
+            if rec.connection != ConnectionState::Connected {
+                return Err(TabReleError::ProfileOffline(format!(
+                    "{alias} (browser not paired/connected in live relay; run `tabrele pair` in Chrome profile '{}')",
+                    rec.spec.display_name
+                )));
+            }
+            return Ok(json!({ "profile": rec }));
+        }
+
         let mut st = self.state.lock().await;
         st.registry
             .set_connection(&alias, target_state, Some(now))?;
@@ -513,6 +579,64 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             &format!("state={target_state:?}"),
         );
         Ok(json!({ "profile": rec }))
+    }
+
+    async fn op_profiles_link(
+        &self,
+        actor: &str,
+        params: Value,
+        now: u64,
+    ) -> Result<Value, TabReleError> {
+        let alias = ProfileAlias::new(
+            params
+                .get("alias")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
+        let browser_id = params
+            .get("browser_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| TabReleError::ConfigInvalid("browser_id is required".to_string()))?
+            .to_string();
+
+        let rec = {
+            let mut st = self.state.lock().await;
+            let mut spec = st
+                .registry
+                .get(&alias)
+                .ok_or_else(|| TabReleError::ProfileNotFound(alias.to_string()))?
+                .spec
+                .clone();
+            spec.adapter_browser_id = Some(browser_id.clone());
+            st.registry.register(spec.clone());
+            for p in &mut st.config.profiles {
+                if p.alias == alias {
+                    p.adapter_browser_id = Some(browser_id.clone());
+                }
+            }
+            let updated = st.registry.get(&alias).cloned().expect("exists");
+            st.store
+                .upsert_profile_record(&updated)
+                .map_err(|e| TabReleError::AdapterError(e.to_string()))?;
+            persist_config_if_present(&st);
+            let _ = st.store.record_audit(
+                now,
+                actor,
+                None,
+                "profiles.link",
+                Some(alias.as_str()),
+                None,
+                "ok",
+                &format!("linked browser_id={browser_id}"),
+            );
+            updated
+        };
+
+        self.sync_adapter_state().await;
+        let st = self.state.lock().await;
+        Ok(json!({ "profile": st.registry.get(&alias).cloned().unwrap_or(rec) }))
     }
 
     async fn op_profiles_revoke(
@@ -581,7 +705,12 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
         }
     }
 
-    async fn op_tabs_list(&self, agent_id: &str, params: Value) -> Result<Value, TabReleError> {
+    async fn op_tabs_list(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        params: Value,
+    ) -> Result<Value, TabReleError> {
         let limit = params
             .get("limit")
             .and_then(Value::as_u64)
@@ -599,7 +728,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             st.pool.list().into_iter().cloned().collect()
         } else {
             st.pool
-                .list_for_agent(agent_id)
+                .list_for_agent(agent_id, session_id)
                 .into_iter()
                 .cloned()
                 .collect()
@@ -635,18 +764,40 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .map(|u| u.as_str().to_string())
             .unwrap_or_else(|| "https://example.com".to_string());
 
-        let explicit_alias = params
+        let explicit_profile_raw = params
             .get("profile")
             .and_then(Value::as_str)
-            .map(ProfileAlias::new)
-            .transpose()?;
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         let (selected_alias, browser_id, policy, group_label, outcome, open_in_bg) = {
             let mut st = self.state.lock().await;
 
             // Resolve profile deterministically without silent cross-profile fallback!
-            let resolved_alias = if let Some(explicit) = explicit_alias {
-                let rec = st.registry.resolve_explicit(&explicit)?;
+            // Supports either exact alias ("work") or natural-language query ("Work Chrome", "Oracle Cloud").
+            let resolved_alias = if let Some(raw_prof) = explicit_profile_raw {
+                let target_alias = if let Ok(exact) = ProfileAlias::new(raw_prof)
+                    && st.registry.get(&exact).is_some()
+                {
+                    exact
+                } else {
+                    match st.registry.resolve_deterministic(raw_prof) {
+                        ProfileResolutionOutcome::Matched(m) => m.alias,
+                        ProfileResolutionOutcome::Ambiguous { query, candidates } => {
+                            return Err(TabReleError::ProfileAmbiguous {
+                                query,
+                                candidates: candidates
+                                    .into_iter()
+                                    .map(|c| c.alias.to_string())
+                                    .collect(),
+                            });
+                        }
+                        ProfileResolutionOutcome::NotFound { query } => {
+                            return Err(TabReleError::ProfileNotFound(query));
+                        }
+                    }
+                };
+                let rec = st.registry.resolve_explicit(&target_alias)?;
                 rec.spec.alias.clone()
             } else {
                 let pref = st.registry.preferred_default().cloned();
@@ -792,14 +943,14 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
                 .get(tab_id)
                 .ok_or_else(|| TabReleError::TabNotFound(tab_id.to_string()))?;
             if close {
-                st.pool.authorize_close(agent_id, tab_id)?;
+                st.pool.authorize_close(agent_id, session_id, tab_id)?;
                 if tab.form_dirty {
                     return Err(TabReleError::TabDirtyProtected {
                         tab_id: tab_id.to_string(),
                     });
                 }
             } else {
-                st.pool.authorize_use(agent_id, tab_id)?;
+                st.pool.authorize_use(agent_id, session_id, tab_id)?;
             }
             (tab.owner.clone(), tab.form_dirty)
         };
@@ -895,6 +1046,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
     async fn op_tabs_inspect(
         &self,
         agent_id: &str,
+        session_id: Option<&str>,
         params: Value,
         now: u64,
     ) -> Result<Value, TabReleError> {
@@ -910,7 +1062,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
 
         let max_bytes = {
             let mut st = self.state.lock().await;
-            st.pool.authorize_use(agent_id, tab_id)?;
+            st.pool.authorize_use(agent_id, session_id, tab_id)?;
             if let Some(tab) = st.pool.get_mut(tab_id) {
                 tab.pending_operation = true;
             }
@@ -951,7 +1103,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             let validated = validate_navigation_url(nav_url)?;
             let policy = {
                 let mut st = self.state.lock().await;
-                st.pool.authorize_use(agent_id, &tab_id)?;
+                st.pool.authorize_use(agent_id, session_id, &tab_id)?;
                 let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
                 let pol = st
                     .registry
@@ -1000,7 +1152,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
 
         {
             let mut st = self.state.lock().await;
-            st.pool.authorize_use(agent_id, &tab_id)?;
+            st.pool.authorize_use(agent_id, session_id, &tab_id)?;
             let profile_alias = st.pool.get(&tab_id).unwrap().profile.clone();
             let policy = st
                 .registry
@@ -1060,6 +1212,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
     async fn op_tabs_screenshot(
         &self,
         agent_id: &str,
+        session_id: Option<&str>,
         params: Value,
         now: u64,
     ) -> Result<Value, TabReleError> {
@@ -1073,7 +1226,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .unwrap_or(false);
         {
             let mut st = self.state.lock().await;
-            st.pool.authorize_use(agent_id, tab_id)?;
+            st.pool.authorize_use(agent_id, session_id, tab_id)?;
             if let Some(t) = st.pool.get_mut(tab_id) {
                 t.pending_operation = true;
             }
@@ -1102,7 +1255,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .unwrap_or("Human intervention requested");
         {
             let st = self.state.lock().await;
-            st.pool.authorize_use(agent_id, tab_id)?;
+            st.pool.authorize_use(agent_id, session_id, tab_id)?;
         }
         let res = self.adapter.handoff(tab_id, reason).await?;
         let mut st = self.state.lock().await;

@@ -411,7 +411,7 @@ impl ProfileRegistry {
             return Vec::new();
         }
 
-        let normalized_query = query.trim().to_ascii_lowercase();
+        let normalized_query = fold_diacritics(query.trim()).to_ascii_lowercase();
         let mut matches = Vec::new();
 
         for record in self.profiles.values() {
@@ -424,6 +424,19 @@ impl ProfileRegistry {
             if record.spec.alias.as_str() == normalized_query {
                 score += 100;
                 matched_terms.insert(record.spec.alias.as_str().to_string());
+            }
+
+            let norm_display = fold_diacritics(&record.spec.display_name).to_ascii_lowercase();
+            if !normalized_query.is_empty() && norm_display == normalized_query {
+                score += 80;
+                matched_terms.insert(normalized_query.clone());
+            }
+            for tag in &record.spec.tags {
+                let norm_tag = fold_diacritics(tag.trim()).to_ascii_lowercase();
+                if !normalized_query.is_empty() && norm_tag == normalized_query {
+                    score += 70;
+                    matched_terms.insert(norm_tag);
+                }
             }
 
             let alias_tokens = tokenize(record.spec.alias.as_str());
@@ -502,8 +515,24 @@ impl ProfileRegistry {
     }
 }
 
-fn tokenize(input: &str) -> BTreeSet<String> {
+fn fold_diacritics(input: &str) -> String {
     input
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'Ó' | 'Ò' | 'Ö' | 'Ô' | 'Õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+fn tokenize(input: &str) -> BTreeSet<String> {
+    fold_diacritics(input)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| s.len() >= 2)
@@ -618,5 +647,34 @@ mod tests {
         assert_eq!(renamed.spec.stable_id(), "id-alpha");
         assert_eq!(renamed.connection, ConnectionState::Connected);
         assert_eq!(reg.preferred_default(), Some(&new));
+    }
+
+    #[test]
+    fn natural_language_handles_diacritics_and_multiword_tags() {
+        let mut reg = ProfileRegistry::new(false);
+        reg.register(sample_spec(
+            "primary",
+            &["monica perez", "github"],
+            "Primary personal developer workspace",
+            true,
+        ));
+        reg.register(sample_spec(
+            "incubator",
+            &["incubacion", "lab"],
+            "Venture lab profile",
+            false,
+        ));
+
+        let res = reg.resolve_deterministic("Mónica Pérez");
+        assert!(matches!(
+            res,
+            ProfileResolutionOutcome::Matched(m) if m.alias.as_str() == "primary"
+        ));
+
+        let res2 = reg.resolve_deterministic("incubación");
+        assert!(matches!(
+            res2,
+            ProfileResolutionOutcome::Matched(m) if m.alias.as_str() == "incubator"
+        ));
     }
 }

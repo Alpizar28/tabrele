@@ -157,7 +157,7 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
         .unwrap();
     assert!(matches!(codex_outcome, AcquireOutcome::OpenNew { .. }));
     assert!(matches!(
-        pool.authorize_close("codex", &opened.tab_id),
+        pool.authorize_close("codex", Some("s2"), &opened.tab_id),
         Err(TabReleError::TabNotOwnedByAgent { .. })
     ));
 
@@ -178,7 +178,7 @@ async fn full_multi_profile_routing_quotas_and_personal_protection() {
     );
 
     assert!(matches!(
-        pool.authorize_close("opencode", "user-personal-1"),
+        pool.authorize_close("opencode", Some("s1"), "user-personal-1"),
         Err(TabReleError::PersonalTabProtected { .. })
     ));
     assert!(matches!(

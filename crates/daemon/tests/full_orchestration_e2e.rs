@@ -444,6 +444,42 @@ async fn e2e_four_profiles_concurrency_security_and_restart_recovery() {
     let visible_str = visible.result.unwrap().to_string();
     assert!(!visible_str.contains("user-personal-1"));
 
+    // Multi-session isolation check: two sessions sharing agent_id="opencode" cannot touch each other's tabs,
+    // and tabs.open resolves natural-language profile names ("Work Chrome").
+    let oc1 = client
+        .call(
+            "opencode",
+            Some("opencode-sess-1"),
+            "tabs.open",
+            json!({ "url": "https://nl.corp.example.com", "profile": "Work Chrome" }),
+        )
+        .await
+        .unwrap();
+    assert!(oc1.ok, "NL profile open failed: {:?}", oc1.error);
+    let oc1_tab = oc1.result.unwrap()["tab_id"].as_str().unwrap().to_string();
+    let cross_session = client
+        .call(
+            "opencode",
+            Some("opencode-sess-2"),
+            "tabs.release",
+            json!({ "tab_id": oc1_tab, "close": true }),
+        )
+        .await
+        .unwrap();
+    assert!(!cross_session.ok);
+    assert_eq!(
+        cross_session.error.unwrap().error_code,
+        "TAB_NOT_OWNED_BY_AGENT"
+    );
+    let _ = client
+        .call(
+            "opencode",
+            Some("opencode-sess-1"),
+            "tabs.release",
+            json!({ "tab_id": oc1_tab, "close": true }),
+        )
+        .await;
+
     // 9. Restart daemon against same SQLite DB and verify persistence recovery.
     harness.shutdown().await;
     let mut harness2 = TestHarness::start(tmp.clone(), Arc::clone(&adapter)).await;

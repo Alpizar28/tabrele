@@ -152,13 +152,17 @@ async fn main() -> anyhow::Result<()> {
                 .browse_bin
                 .map(|p| p.display().to_string())
                 .or_else(|| cfg.upstream.browse_binary_path.clone());
+            let auto_start = cfg.upstream.auto_start_relay;
             let adapter = Arc::new(BrowseAdapter::new(BrowseAdapterConfig {
                 relay_port: cfg.upstream.browse_relay_port,
                 binary_path,
                 request_timeout_secs: cfg.daemon.request_timeout_secs,
-                auto_start: cfg.upstream.auto_start_relay,
+                auto_start,
                 ..Default::default()
             }));
+            if auto_start && let Err(err) = adapter.ensure_started().await {
+                tracing::warn!(error = %err, "initial supervised browse relay startup failed; will retry on heartbeat/use");
+            }
             let engine = Arc::new(OrchestrationEngine::new(
                 cfg,
                 resolved_cfg_path,
@@ -166,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
                 adapter,
                 logger,
             )?);
+            engine.sync_adapter_state().await;
             info!(
                 upstream_browse = UPSTREAM_BROWSE_VERSION,
                 socket = %socket_path.display(),

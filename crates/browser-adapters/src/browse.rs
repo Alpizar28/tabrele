@@ -280,6 +280,52 @@ impl BrowseAdapter {
         &self.config
     }
 
+    /// Proactively ensures the supervised `browse serve` relay is up (used on daemon startup).
+    pub async fn ensure_started(&self) -> Result<(), TabReleError> {
+        let base_url = self.relay_base_url();
+        self.supervisor
+            .ensure_running(&self.client, &base_url)
+            .await
+    }
+
+    /// Runs `browse pair` inside TabRele's isolated XDG sandbox so the user can pair a Chrome profile
+    /// against TabRele's dedicated relay port without knowing internal XDG paths.
+    pub fn run_isolated_pair(&self, extra_args: &[String]) -> Result<(), TabReleError> {
+        let bin = self.supervisor.resolve_binary().ok_or_else(|| {
+            TabReleError::AdapterError(
+                "upstream browse binary not found; install it to ~/.local/bin/browse or set TABRELE_BROWSE_BIN"
+                    .to_string(),
+            )
+        })?;
+        let xdg_root = self.config.effective_xdg_root();
+        let xdg_config = xdg_root.join("config");
+        let xdg_data = xdg_root.join("data");
+        let xdg_state = xdg_root.join("state");
+        let xdg_cache = xdg_root.join("cache");
+        for dir in [&xdg_root, &xdg_config, &xdg_data, &xdg_state, &xdg_cache] {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                TabReleError::AdapterError(format!("failed to create {}: {e}", dir.display()))
+            })?;
+        }
+        let status = std::process::Command::new(&bin)
+            .arg("pair")
+            .args(extra_args)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_DATA_HOME", &xdg_data)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env("XDG_CACHE_HOME", &xdg_cache)
+            .env("OPENCODE_BROWSER_PORT", self.config.relay_port.to_string())
+            .env("OPENCODE_BROWSER_AUTO_UPDATE", "off")
+            .status()
+            .map_err(|e| TabReleError::AdapterError(format!("failed to run browse pair: {e}")))?;
+        if !status.success() {
+            return Err(TabReleError::AdapterError(format!(
+                "browse pair exited with status {status}"
+            )));
+        }
+        Ok(())
+    }
+
     fn read_relay_token(&self) -> Result<String, TabReleError> {
         let path = self.config.effective_token_path();
         read_token_file(&path)
