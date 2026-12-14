@@ -22,3 +22,8 @@ tabrele-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tabrele-browser-adapters.workspace = true
+tabrele-daemon = { path = "../daemon" }
