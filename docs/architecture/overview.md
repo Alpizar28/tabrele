@@ -1,6 +1,6 @@
 # TabRele Architecture Overview
 
-**TabRele** is a local-first browser orchestration control plane written in Rust. It sits between AI coding/assistant agents (OpenCode, Codex, Claude Code, Cursor, or any MCP client) and local browser drivers (`anomalyco/browse` via `BrowseAdapter`, or future direct CDP/BiDi adapters).
+**TabRele** is a local-first browser orchestration control plane written in Rust. It sits between AI coding/assistant agents (OpenCode, Codex, Claude Code, Cursor, or any MCP client) and local browser drivers (`anomalyco/browse` via `BrowseAdapter`, or deterministic `MockAdapter`).
 
 ## Component Topology
 
@@ -11,45 +11,44 @@ flowchart TB
         DEV_CLI["Developer Terminal"]
     end
 
-    subgraph TabRele["TabRele Workspace"]
-        MCP["tabrele-mcp (rmcp stdio)"]
-        CLI["tabrele (clap CLI)"]
-        DAEMON["tabreled (systemd --user)"]
-        CORE["tabrele-core\nProfileRegistry • DomainRouter • TabPool • Policy • Config"]
-        ADAPTERS["tabrele-browser-adapters\nBrowserAdapter Trait • BrowseAdapter • MockAdapter"]
-        DB[("SQLite (bundled, WAL)\nprofiles • domain_rules • tab_leases • audit_events")]
-        TOML["tabrele.toml"]
+    subgraph TabRele["TabRele Control Plane"]
+        MCP["tabrele-mcp (rmcp 3.13 stdio, 12 compact tools, loop guard)"]
+        CLI["tabrele (clap CLI, setup, service, completions)"]
+        UDS["Unix Domain Socket (0600 + SO_PEERCRED + Bearer Token)"]
+        DAEMON["tabreled (systemd --user, rate limiter, heartbeat & lease reaper)"]
+        CORE["tabrele-core\nProfileRegistry • DomainRouter • TabPool • Security • Config"]
+        ADAPTERS["tabrele-browser-adapters\nBrowserAdapter • BrowseAdapter + RelaySupervisor • MockAdapter"]
+        DB[("SQLite (bundled, WAL)\nprofiles • domain_rules • sessions • tab_leases • audit_events")]
+        LOGS["Rotating Redacted Logs (tabreled.log)"]
     end
 
-    subgraph Upstream["Pinned Browser Backend"]
-        RELAY["anomalyco/browse v0.4.0 Relay\n(127.0.0.1:19988 + Bearer relay-token)"]
+    subgraph Upstream["Isolated Supervised Browser Backend"]
+        RELAY["anomalyco/browse v0.4.0 Relay\n(TabRele-isolated XDG root, dedicated port 19989)"]
         EXT["Chromium MV3 Extension\n(Multi-Profile Real Chrome Sessions)"]
     end
 
-    MCP_CLIENT --> MCP
-    DEV_CLI --> CLI
-    MCP --> DAEMON
-    CLI --> DAEMON
+    MCP_CLIENT --> MCP --> UDS
+    DEV_CLI --> CLI --> UDS
+    UDS --> DAEMON
     DAEMON --> CORE
-    CORE --> DB
-    CORE --> TOML
+    DAEMON --> DB
+    DAEMON --> LOGS
     DAEMON --> ADAPTERS
-    ADAPTERS --> RELAY
-    RELAY --> EXT
+    ADAPTERS --> RELAY --> EXT
 ```
 
 ## Crate Responsibilities
 
 | Crate | Binary / Library | Owns |
 |---|---|---|
-| `crates/core` | `tabrele-core` (lib) | `ProfileRegistry` (aliases, NL resolution, preferred auto-restore), `DomainRouter` (exact + wildcard routing, conflict detection), `TabPool` (quotas, same-agent tab reuse, cross-agent isolation, `UserPersonal`/`UserLent` protection), `TabReleConfig`, and `BrowserAdapter` trait. |
-| `crates/browser-adapters` | `tabrele-browser-adapters` (lib) | `MockAdapter` for deterministic integration/concurrency tests and `BrowseAdapter` pinning `anomalyco/browse` `v0.4.0`. |
-| `crates/daemon` | `tabreled` (bin) | Persistent local control-plane service (`systemd --user`), bundled SQLite state repository, config validation (`--check-config`), and graceful shutdown. |
-| `crates/mcp` | `tabrele-mcp` (bin) | Model Context Protocol server (`rmcp 3.13`) over stdio (stderr-only logging so JSON-RPC frames on stdout remain clean). |
-| `crates/cli` | `tabrele` (bin) | Operator CLI (`doctor`, `config validate`, `profiles list`, `profiles resolve`) and future daemon lifecycle commands. |
+| `crates/core` | `tabrele-core` (lib) | `ProfileRegistry` (stable IDs, aliases, deterministic/ambiguity NL matching, no-silent-switch, backoff+jitter, preferred restore), `DomainRouter`, `TabPool` (quotas `3/3/6/10`, `900s` idle TTL, duplicate detection, dirty-form/busy/personal protection, abandoned lease recovery), `security` (URL validation, redaction, untrusted content wrapping, constant-time compare), `ipc` (`DaemonClient` + XDG paths), `TabReleConfig`, and `BrowserAdapter` trait. |
+| `crates/browser-adapters` | `tabrele-browser-adapters` (lib) | `BrowseAdapter` (live `reqwest` HTTP transport + `BrowseRelaySupervisor` in isolated XDG sandbox) and `MockAdapter` for deterministic tests/benchmarks. |
+| `crates/daemon` | `tabreled` (bin + lib) | Persistent local control-plane service (`OrchestrationEngine`, `StateStore` SQLite WAL, `RotatingFileWriter`, Unix socket server with `0600` + `SO_PEERCRED` + Bearer auth, heartbeat & idle/lease reaper tasks). |
+| `crates/mcp` | `tabrele-mcp` (bin) | 12-tool compact MCP server powered by `rmcp 3.13` with structured error hints and 3-strike retry-loop guard. |
+| `crates/cli` | `tabrele` (bin) | Full operator CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, `mcp-configure` with `.bak` backup). |
 
 ## Key Design Invariants
 
-1. **Control-plane separation:** All multi-profile routing, quota enforcement, and agent isolation live in `tabrele-core` and are verified independently of real browsers using `MockAdapter`.
-2. **No personal tab interference:** `TabOwner::UserPersonal` tabs are invisible to agent reuse and rejected on close/evict; `TabOwner::UserLent` tabs can be released back to the user, never closed by an agent.
-3. **Loopback-only surface:** `tabreled` rejects non-loopback bind addresses (`127.0.0.1` / `::1` only).
+1. **No silent profile switching:** Requesting an offline profile returns `PROFILE_OFFLINE`; TabRele never silently opens tabs in a different account.
+2. **Daemon-enforced limits:** All quotas, rate limits, URL checks, and policies are enforced in `tabreled`, independent of AI model compliance.
+3. **Personal & dirty-form protection:** `UserPersonal` tabs are invisible to agents and never closed; `UserLent` tabs are returned without closing; `form_dirty` tabs are shielded from auto-cleanup.

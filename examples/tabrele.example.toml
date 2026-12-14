@@ -3,18 +3,31 @@
 [daemon]
 bind_host = "127.0.0.1"
 port = 19880
-allow_offline_fallback = true
+allow_offline_fallback = false
+rate_limit_per_min = 120
+request_timeout_secs = 30
+max_response_bytes = 262144
 
 [quotas]
-max_tabs_per_agent = 6
-max_tabs_global = 20
-idle_ttl_secs = 600
+max_tabs_per_agent = 3
+max_tabs_per_session = 3
+max_tabs_per_profile = 6
+max_tabs_global = 10
+idle_ttl_secs = 900
+lease_ttl_secs = 1800
+reuse_enabled = true
+open_in_background = true
+protect_personal_tabs = true
+limit_policy = "reuse-or-recycle"
+tab_grouping = "per-agent"
 
 [upstream]
 adapter = "browse"
-browse_relay_port = 19988
+browse_relay_port = 19989
+auto_start_relay = true
 
 [[profiles]]
+id = "work"
 alias = "work"
 display_name = "Work Chrome"
 description = "Corporate workspace, email, issue tracking, and internal dashboards"
@@ -24,15 +37,27 @@ policy = "allow"
 preferred = true
 
 [[profiles]]
+id = "research"
 alias = "research"
 display_name = "Research Chrome"
 description = "Technical documentation, standards, and public developer portals"
 tags = ["docs", "papers", "research", "reference"]
 adapter_browser_id = "chrome-research"
-policy = "allow"
+policy = "read-only"
 preferred = false
 
 [[profiles]]
+id = "staging"
+alias = "staging"
+display_name = "Staging Chrome"
+description = "Pre-production verification requiring confirmation for mutations"
+tags = ["staging", "qa"]
+adapter_browser_id = "chrome-staging"
+policy = "confirm"
+preferred = false
+
+[[profiles]]
+id = "personal"
 alias = "personal"
 display_name = "Personal Chrome"
 description = "Private personal accounts protected from automated agents"
@@ -52,3 +77,7 @@ profile = "work"
 [[routing]]
 pattern = "*.docs.example.org"
 profile = "research"
+
+[[routing]]
+pattern = "staging.example.net"
+profile = "staging"

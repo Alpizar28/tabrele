@@ -7,15 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (M1–M4 Implementation Sprint)
+
+- **M1 (`tabrele-browser-adapters`, `tabrele-core`, `tabreled`):**
+  - Implemented live `BrowseAdapter` HTTP transport (`GET /version`, `POST /tools/call`, `POST /shutdown`) and `BrowseRelaySupervisor` launching pinned `anomalyco/browse v0.4.0` inside an isolated XDG sandbox on port `19989`.
+  - Added stable profile IDs, alias `add`/`rename`/`remove`/`revoke`, backoff+jitter reconnection, heartbeats, deterministic NL ambiguity detection, and strict no-silent-switch enforcement.
+  - Added Unix domain socket IPC server (`0600` socket + `0600` Bearer token + Linux `SO_PEERCRED` peer UID verification) and SQLite WAL persistence across restarts.
+- **M2 (`tabrele-core`, `tabreled`):**
+  - Updated default quotas to `3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL, `1800s` lease TTL, background open, and mandatory personal tab protection.
+  - Added duplicate tab detection, active-form (`form_dirty`) protection, mutual exclusion (`pending_operation`), abandoned lease recovery, and background reaper tasks.
+- **M3 (`tabrele-mcp`, `tabrele-cli`, `scripts/`, `skills/`):**
+  - Implemented 12-tool compact `tabrele-mcp` server via `rmcp 3.13` with structured error hints and a 3-strike retry-loop guard.
+  - Implemented full `tabrele` CLI (`init`, `setup`, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `config`, `service`, `logs`, `completions`, opt-in `mcp-configure` with `.bak` backup).
+  - Added `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/test-install-uninstall.sh`, `scripts/e2e-browse-real.sh`, and documentation (`docs/installation.md`, `docs/cli-reference.md`, `docs/mcp-reference.md`).
+- **M4 (`tabrele-core`, `tabreled`, `benchmarks/`):**
+  - Implemented `http(s)` URL validation, sensitive data redaction in SQLite audits and rotating logs, per-agent rate limiting, response/request size caps, untrusted web content wrappers, and ADR-0004 relay isolation.
+  - Added Criterion microbenchmarks and `benchmarks/run-benchmarks.sh` with measured results in `benchmarks/RESULTS.md`.
+
 ### Added (M0 — Research, Validation & Architecture)
 
-- Validated upstream `anomalyco/browse` (`v0.4.0`, commit `196ff200874e29f9b571d7ccef8b7d2e37bea760`) as the underlying browser relay via isolated live experiments and source audit.
-- Scaffolded modular Rust workspace (`tabrele-core`, `tabrele-browser-adapters`, `tabreled`, `tabrele-mcp`, `tabrele` CLI).
-- Implemented core orchestration domain logic in `tabrele-core`:
-  - Persistent profile registry with natural-language profile resolution and preferred-default auto-restore on reconnect.
-  - Deterministic domain-to-profile router with conflict detection.
-  - `TabPool` with per-agent/global tab quotas, same-agent tab reuse, concurrent agent isolation, and strict `UserPersonal`/`UserLent` tab protection.
-  - Declarative `tabrele.toml` parser and validator enforcing loopback-only control-plane binding.
-- Added `MockAdapter` and pinned `BrowseAdapter` contract in `tabrele-browser-adapters`.
-- Added SQLite schema initialization (`rusqlite` bundled) in `tabreled` and `rmcp` MCP server scaffold in `tabrele-mcp`.
-- Added architecture docs, ADRs `0001`–`0003`, STRIDE threat model, Agent Skill (`skills/tabrele/SKILL.md`), visual SVG branding, synthetic examples, and GitHub Actions CI.
+- Validated upstream `anomalyco/browse v0.4.0`, scaffolded modular Rust workspace, ADRs `0001`–`0003`, STRIDE threat model, visual SVG assets, and GitHub Actions CI.

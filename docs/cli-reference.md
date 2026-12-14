@@ -1,0 +1,32 @@
+# TabRele CLI Reference
+
+Global flags available on all subcommands:
+- `--json`: emit compact machine-readable JSON
+- `--config <PATH>`: override `$XDG_CONFIG_HOME/tabrele/tabrele.toml`
+- `--socket <PATH>`: override `$XDG_RUNTIME_DIR/tabrele/tabreled.sock`
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `tabrele init [--force]` | Create initial starter `tabrele.toml` without overwriting existing config |
+| `tabrele setup [--non-interactive]` | Guided setup for profile aliases, `systemd --user`, and opt-in MCP config |
+| `tabrele status` | Query live `tabreled` status, adapter health, profile counts, and quotas |
+| `tabrele doctor` | Inspect Chrome, `systemd --user`, upstream `browse`, socket/token, and bypass risks |
+| `tabrele config validate [PATH]` | Validate TOML schema, loopback binding, quotas, and routing conflicts |
+| `tabrele profiles list` | List configured/live profiles and connection states |
+| `tabrele profiles add <ALIAS> --name <NAME> ...` | Register a new profile alias with policy and tags |
+| `tabrele profiles rename <OLD> <NEW>` | Rename profile alias while preserving stable ID and rules |
+| `tabrele profiles connect <ALIAS>` / `disconnect <ALIAS>` | Update/probe profile connection state |
+| `tabrele profiles remove <ALIAS>` | Remove a profile alias |
+| `tabrele profiles revoke <ALIAS> [--undo]` | Revoke or restore agent access to a profile |
+| `tabrele profiles resolve <QUERY_OR_URL>` | Deterministically resolve domain rule or NL query (flags ambiguity) |
+| `tabrele tabs list` | List managed tabs and user-lent tabs |
+| `tabrele tabs cleanup [--all-idle]` | Reap expired or idle non-dirty agent tabs safely |
+| `tabrele sessions list` | List tracked agent orchestration sessions |
+| `tabrele sessions stop <SESSION_ID>` | Stop session and clean up its non-dirty, non-pinned tabs |
+| `tabrele service install [--enable]` | Install `~/.config/systemd/user/tabreled.service` |
+| `tabrele service start \| stop \| restart \| status` | Control `tabreled` via `systemctl --user` |
+| `tabrele logs [--lines N]` | Print recent redacted daemon log lines |
+| `tabrele completions <bash\|zsh\|fish>` | Generate shell completion scripts |
+| `tabrele mcp-configure --agent <opencode\|codex> [--dry-run]` | Opt-in backup-first MCP config registration |
