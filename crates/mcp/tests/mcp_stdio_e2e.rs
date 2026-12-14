@@ -125,7 +125,7 @@ profile = "work"
     let tool_arr = tools["result"]["tools"].as_array().unwrap();
     assert_eq!(tool_arr.len(), 12, "expected 12 compact MCP tools");
 
-    // 3. Open tab (composite resolve + open + navigate)
+    // 3. Open tab + inspect in a single compound MCP call
     let opened = rpc(
         &mut stdin,
         &mut reader,
@@ -135,7 +135,11 @@ profile = "work"
             "method": "tools/call",
             "params": {
                 "name": "tabrele_open",
-                "arguments": { "url": "https://portal.corp.example.com/home" }
+                "arguments": {
+                    "url": "https://portal.corp.example.com/home",
+                    "inspect": true,
+                    "max_items": 40
+                }
             }
         }),
     )
@@ -143,9 +147,15 @@ profile = "work"
     let open_payload: Value =
         serde_json::from_str(opened["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(open_payload["ok"], json!(true));
+    assert!(
+        open_payload["data"]["outline"]
+            .as_str()
+            .unwrap()
+            .contains("UNTRUSTED_WEB_CONTENT_START")
+    );
     let tab_id = open_payload["data"]["tab_id"].as_str().unwrap().to_string();
 
-    // 4. Inspect page (wrapped as untrusted web content)
+    // 4. Typed action + inspect in a single compound MCP call
     let insp = rpc(
         &mut stdin,
         &mut reader,
@@ -154,8 +164,14 @@ profile = "work"
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "tabrele_inspect",
-                "arguments": { "tab_id": tab_id }
+                "name": "tabrele_act",
+                "arguments": {
+                    "tab_id": tab_id,
+                    "kind": "click",
+                    "target": "e1",
+                    "inspect": true,
+                    "max_items": 40
+                }
             }
         }),
     )

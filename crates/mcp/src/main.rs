@@ -112,6 +112,12 @@ struct OpenTabInput {
     /// Optional profile alias or natural-language profile name (e.g. "work", "research", "docs").
     #[serde(default)]
     profile: Option<String>,
+    /// If true, also return a compact bounded page outline in the same call (saves a tabrele_inspect call).
+    #[serde(default)]
+    inspect: Option<bool>,
+    /// Max outline items when inspect=true (default 60, max 200).
+    #[serde(default)]
+    max_items: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -168,6 +174,12 @@ struct ActInput {
     /// Value/text/URL depending on kind.
     #[serde(default)]
     value: Option<String>,
+    /// If true, also return an updated compact bounded page outline in the same call.
+    #[serde(default)]
+    inspect: Option<bool>,
+    /// Max outline items when inspect=true (default 60, max 200).
+    #[serde(default)]
+    max_items: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -323,19 +335,26 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_open",
-        description = "Preferred tool for real Chrome profiles: open URL in a profile alias or natural-language name, reusing an idle tab if eligible and enforcing quotas. Fails cleanly with PROFILE_OFFLINE if disconnected."
+        description = "Preferred tool for real Chrome profiles: open URL in a profile alias or natural-language name, reusing an idle tab and enforcing quotas. Set inspect=true to also receive a bounded outline in one call. Fails cleanly with PROFILE_OFFLINE if disconnected."
     )]
     async fn open(
         &self,
-        Parameters(OpenTabInput { url, profile }): Parameters<OpenTabInput>,
+        Parameters(OpenTabInput {
+            url,
+            profile,
+            inspect,
+            max_items,
+        }): Parameters<OpenTabInput>,
     ) -> Json<McpToolResponse> {
         let key = format!("open:{}:{url}", profile.as_deref().unwrap_or("auto"));
-        self.forward(
-            "tabs.open",
-            json!({ "url": url, "profile": profile }),
-            Some(key),
-        )
-        .await
+        let mut params = json!({ "url": url, "profile": profile });
+        if let Some(insp) = inspect {
+            params["inspect"] = json!(insp);
+        }
+        if let Some(m) = max_items {
+            params["max_items"] = json!(m);
+        }
+        self.forward("tabs.open", params, Some(key)).await
     }
 
     #[tool(
@@ -381,7 +400,7 @@ impl TabReleMcpServer {
 
     #[tool(
         name = "tabrele_act",
-        description = "Execute a typed browser action (click, fill, type, press, select, hover, scroll, wait-for, navigate) on an authorized tab."
+        description = "Execute a typed browser action (click, fill, type, press, select, hover, scroll, wait-for, navigate) on an authorized tab. Set inspect=true to also return an updated bounded outline in one call."
     )]
     async fn act(
         &self,
@@ -390,13 +409,15 @@ impl TabReleMcpServer {
             kind,
             target,
             value,
+            inspect,
+            max_items,
         }): Parameters<ActInput>,
     ) -> Json<McpToolResponse> {
         let key = format!(
             "act:{tab_id}:{}",
             serde_json::to_string(&kind).unwrap_or_default()
         );
-        let params = match kind {
+        let mut params = match kind {
             ActionKind::Navigate => json!({
                 "tab_id": tab_id,
                 "navigate_url": value.or(target).unwrap_or_default(),
@@ -434,6 +455,12 @@ impl TabReleMcpServer {
                 "action": { "kind": "wait-for", "text": value.or(target), "timeout_ms": 5000 },
             }),
         };
+        if let Some(insp) = inspect {
+            params["inspect"] = json!(insp);
+        }
+        if let Some(m) = max_items {
+            params["max_items"] = json!(m);
+        }
         self.forward("tabs.act", params, Some(key)).await
     }
 
