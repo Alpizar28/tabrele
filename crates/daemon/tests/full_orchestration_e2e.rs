@@ -557,3 +557,92 @@ async fn e2e_four_profiles_concurrency_security_and_restart_recovery() {
     harness2.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn auto_link_unique_vs_ambiguous_and_status_metrics() {
+    let tmp = std::env::temp_dir().join(format!("tabrele-autolink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let cfg_path = tmp.join("tabrele.toml");
+    let cfg = TabReleConfig::from_toml_str(
+        r#"
+[[profiles]]
+alias = "syncwork"
+display_name = "Sync Work"
+adapter_browser_id = "chrome-syncwork"
+policy = "allow"
+preferred = true
+
+[[profiles]]
+alias = "dup1"
+display_name = "Shared Chrome"
+policy = "allow"
+
+[[profiles]]
+alias = "dup2"
+display_name = "Shared Chrome"
+policy = "allow"
+"#,
+    )
+    .unwrap();
+    std::fs::write(&cfg_path, cfg.to_toml_pretty().unwrap()).unwrap();
+
+    let adapter = Arc::new(MockAdapter::new());
+    adapter
+        .upsert_profile(AdapterProfile {
+            browser_id: "live-uuid-syncwork".to_string(),
+            display_name: "Sync Work".to_string(),
+            connection: ConnectionState::Connected,
+        })
+        .await;
+    adapter
+        .upsert_profile(AdapterProfile {
+            browser_id: "live-uuid-shared".to_string(),
+            display_name: "Shared Chrome".to_string(),
+            connection: ConnectionState::Connected,
+        })
+        .await;
+
+    let store = StateStore::open(&tmp.join("state.db")).unwrap();
+    let engine = Arc::new(
+        OrchestrationEngine::new(cfg, Some(cfg_path.clone()), store, adapter, None).unwrap(),
+    );
+    engine.sync_adapter_state().await;
+
+    let status = engine
+        .handle_call("test", None, "status", json!({}))
+        .await
+        .unwrap();
+    assert!(status.get("duplicate_tabs").is_some());
+    #[cfg(target_os = "linux")]
+    assert!(status["daemon_rss_kb"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(status["profiles_connected"], json!(1));
+
+    let profiles = engine
+        .handle_call("test", None, "profiles.list", json!({}))
+        .await
+        .unwrap();
+    let arr = profiles["profiles"].as_array().unwrap();
+    let syncwork = arr
+        .iter()
+        .find(|p| p["spec"]["alias"] == "syncwork")
+        .unwrap();
+    assert_eq!(
+        syncwork["spec"]["adapter_browser_id"],
+        json!("live-uuid-syncwork")
+    );
+    assert_eq!(syncwork["connection"], json!("connected"));
+
+    // Ambiguous display names ("Shared Chrome" configured twice) must NOT auto-link.
+    for alias in ["dup1", "dup2"] {
+        let p = arr.iter().find(|p| p["spec"]["alias"] == alias).unwrap();
+        assert!(p["spec"]["adapter_browser_id"].is_null());
+        assert_eq!(p["connection"], json!("disconnected"));
+    }
+
+    let persisted = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(persisted.contains("live-uuid-syncwork"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

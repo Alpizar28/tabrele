@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +9,7 @@ use tabrele_core::{
     AcquireOutcome, BrowserAction, BrowserAdapter, ConnectionState, DomainRouter, ManagedTab,
     OpenTabRequest, ProfileAlias, ProfilePolicy, ProfileRecord, ProfileRegistry,
     ProfileResolutionOutcome, ProfileSpec, TabOwner, TabPool, TabReleConfig, TabReleError,
-    TabState, extract_host, validate_navigation_url, wrap_untrusted_web_content,
+    TabState, extract_host, fold_diacritics, validate_navigation_url, wrap_untrusted_web_content,
 };
 use tokio::sync::Mutex;
 
@@ -150,6 +150,100 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .iter()
             .map(|r| r.spec.alias.clone())
             .collect();
+
+        let mut claimed_browser_ids: HashSet<String> = HashSet::new();
+        for alias in &aliases {
+            let Some(rec) = st.registry.get(alias) else {
+                continue;
+            };
+            if rec.revoked {
+                continue;
+            }
+            let target_id = rec
+                .spec
+                .adapter_browser_id
+                .as_deref()
+                .unwrap_or(rec.spec.alias.as_str());
+            if let Some(lp) = live_profiles
+                .iter()
+                .find(|lp| lp.browser_id == target_id || lp.browser_id == rec.spec.alias.as_str())
+            {
+                claimed_browser_ids.insert(lp.browser_id.clone());
+            }
+        }
+
+        let live_id_set: HashSet<&str> = live_profiles
+            .iter()
+            .map(|lp| lp.browser_id.as_str())
+            .collect();
+
+        // Collect strictly unambiguous 1:1 auto-link candidates for unlinked/placeholder profiles
+        // whose Chrome profile name matches the connected relay browser name.
+        let mut candidate_pairs: Vec<(ProfileAlias, String)> = Vec::new();
+        for alias in &aliases {
+            let Some(rec) = st.registry.get(alias) else {
+                continue;
+            };
+            if rec.revoked {
+                continue;
+            }
+            let is_unlinked_or_placeholder = match rec.spec.adapter_browser_id.as_deref() {
+                None => true,
+                Some(id) => id.starts_with("chrome-") && !live_id_set.contains(id),
+            };
+            if !is_unlinked_or_placeholder {
+                continue;
+            }
+            let name_fold = fold_diacritics(&rec.spec.display_name).to_ascii_lowercase();
+            let alias_fold = fold_diacritics(rec.spec.alias.as_str()).to_ascii_lowercase();
+            let matching_live: Vec<&tabrele_core::AdapterProfile> = live_profiles
+                .iter()
+                .filter(|lp| !claimed_browser_ids.contains(&lp.browser_id))
+                .filter(|lp| {
+                    let lp_name = fold_diacritics(&lp.display_name).to_ascii_lowercase();
+                    !lp_name.is_empty() && (lp_name == name_fold || lp_name == alias_fold)
+                })
+                .collect();
+            if matching_live.len() == 1 {
+                candidate_pairs.push((alias.clone(), matching_live[0].browser_id.clone()));
+            }
+        }
+
+        // Only bind if no two configured profiles claim the same live browser_id.
+        let mut live_claim_counts: HashMap<String, usize> = HashMap::new();
+        for (_, bid) in &candidate_pairs {
+            *live_claim_counts.entry(bid.clone()).or_insert(0) += 1;
+        }
+        let mut auto_linked = false;
+        for (alias, bid) in candidate_pairs {
+            if live_claim_counts.get(&bid).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if let Some(mut spec) = st.registry.get(&alias).map(|r| r.spec.clone()) {
+                spec.adapter_browser_id = Some(bid.clone());
+                st.registry.register(spec);
+                for p in &mut st.config.profiles {
+                    if p.alias == alias {
+                        p.adapter_browser_id = Some(bid.clone());
+                    }
+                }
+                let _ = st.store.record_audit(
+                    now,
+                    "tabreled",
+                    None,
+                    "profiles.auto_link",
+                    Some(alias.as_str()),
+                    None,
+                    "ok",
+                    &format!("auto-linked unique live browser_id={bid}"),
+                );
+                auto_linked = true;
+            }
+        }
+        if auto_linked {
+            persist_config_if_present(&st);
+        }
+
         for alias in aliases {
             let Some(rec) = st.registry.get(&alias).cloned() else {
                 continue;
@@ -332,6 +426,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             .iter()
             .filter(|r| r.connection == ConnectionState::Connected && !r.revoked)
             .count();
+        let duplicate_tabs = st.pool.find_duplicates().len();
         Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "adapter": health,
@@ -339,6 +434,8 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
             "profiles_connected": connected,
             "preferred_default": st.registry.preferred_default().map(|a| a.as_str()),
             "agent_tabs_open": st.pool.agent_tab_count(),
+            "duplicate_tabs": duplicate_tabs,
+            "daemon_rss_kb": read_process_rss_kb(),
             "quotas": st.pool.quotas(),
         }))
     }
@@ -350,6 +447,7 @@ impl<A: BrowserAdapter> OrchestrationEngine<A> {
         let duplicates = st.pool.find_duplicates();
         Ok(json!({
             "adapter": health,
+            "daemon_rss_kb": read_process_rss_kb(),
             "duplicate_tabs": duplicates,
             "recent_audits": audits,
             "sessions": st.store.list_sessions().unwrap_or_default(),
@@ -1360,6 +1458,24 @@ fn persist_config_if_present(st: &EngineState) {
         && let Ok(toml_str) = st.config.to_toml_pretty()
     {
         let _ = std::fs::write(path, toml_str);
+    }
+}
+
+fn read_process_rss_kb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb_str = rest.split_whitespace().next()?;
+                return kb_str.parse::<u64>().ok();
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
 }
 

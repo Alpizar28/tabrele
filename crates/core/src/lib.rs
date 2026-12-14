@@ -19,7 +19,7 @@ pub use ipc::{
 };
 pub use profile::{
     BackoffPolicy, ConnectionState, ProfileAlias, ProfileMatch, ProfilePolicy, ProfileRecord,
-    ProfileRegistry, ProfileResolutionOutcome, ProfileSpec,
+    ProfileRegistry, ProfileResolutionOutcome, ProfileSpec, fold_diacritics,
 };
 pub use routing::{DomainRouter, DomainRule, RouteDecision, RouteReason, extract_host};
 pub use security::{

@@ -25,6 +25,13 @@ pub const UPSTREAM_BROWSE_VERSION: &str = "0.4.0";
 /// Pinned upstream commit SHA for `v0.4.0` for reproducible builds and audits.
 pub const UPSTREAM_BROWSE_COMMIT: &str = "196ff200874e29f9b571d7ccef8b7d2e37bea760";
 
+/// Chrome Web Store extension ID for the upstream `anomalyco/browse` Chrome extension.
+pub const BROWSE_EXTENSION_ID: &str = "mfnicocicmmlkpjnaffgihfjhdgjkdjg";
+
+/// Chrome Web Store listing URL for the upstream `anomalyco/browse` Chrome extension.
+pub const BROWSE_EXTENSION_STORE_URL: &str =
+    "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg";
+
 /// Configuration for connecting `BrowseAdapter` to a supervised local `anomalyco/browse` relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowseAdapterConfig {

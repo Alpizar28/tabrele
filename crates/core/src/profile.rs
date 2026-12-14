@@ -515,7 +515,7 @@ impl ProfileRegistry {
     }
 }
 
-fn fold_diacritics(input: &str) -> String {
+pub fn fold_diacritics(input: &str) -> String {
     input
         .chars()
         .map(|c| match c {
