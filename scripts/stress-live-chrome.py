@@ -291,9 +291,13 @@ def main():
         for _ in range(100):
             try:
                 out = subprocess.check_output([args.cli_bin, "profiles", "list", "--json"], text=True, timeout=3)
+                parsed = json.loads(out)
+                if not isinstance(parsed, dict) or "profiles" not in parsed:
+                    time.sleep(0.25)
+                    continue
                 online = {
                     profile["spec"]["alias"]
-                    for profile in json.loads(out)["profiles"]
+                    for profile in parsed["profiles"]
                     if profile["connection"] == "connected" and not profile["revoked"]
                 }
                 if set(target_profiles) <= online:

@@ -1401,13 +1401,18 @@ impl<A: BrowserAdapter + 'static> OrchestrationEngine<A> {
             .unwrap_or(60)
             .min(200) as usize;
 
-        let max_bytes = {
+        let (max_bytes, fallback_url, fallback_title) = {
             let mut st = self.state.lock().await;
             st.pool.authorize_use(agent_id, session_id, tab_id)?;
+            let (u, t) = st
+                .pool
+                .get(tab_id)
+                .map(|m| (m.url.clone(), m.title.clone()))
+                .unwrap_or_default();
             if let Some(tab) = st.pool.get_mut(tab_id) {
                 tab.pending_operation = true;
             }
-            st.config.daemon.max_response_bytes
+            (st.config.daemon.max_response_bytes, u, t)
         };
         let mut guard = PendingOpGuard::new(
             Arc::clone(&self.state),
@@ -1422,12 +1427,22 @@ impl<A: BrowserAdapter + 'static> OrchestrationEngine<A> {
         }
         guard.disarm();
         let snap = snap_res?;
+        let final_url = if snap.url.is_empty() {
+            fallback_url
+        } else {
+            snap.url
+        };
+        let final_title = if snap.title.is_empty() {
+            fallback_title
+        } else {
+            snap.title
+        };
         let (safe_outline, truncated) = wrap_untrusted_web_content(&snap.outline, max_bytes);
 
         Ok(json!({
             "tab_id": snap.tab_id,
-            "url": snap.url,
-            "title": snap.title,
+            "url": final_url,
+            "title": final_title,
             "truncated": truncated,
             "outline": safe_outline,
         }))

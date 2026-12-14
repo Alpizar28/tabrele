@@ -443,6 +443,30 @@ fn parse_tab_id_arg(tab_id: &str) -> Value {
     }
 }
 
+fn is_snapshot_ref(target: &str) -> bool {
+    let t = target.trim();
+    if let Some(rest) = t.strip_prefix(['e', 'a']) {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some(rest) = t.strip_prefix('f')
+        && let Some((frame, elem)) = rest.split_once(['a', 'e'])
+    {
+        return !frame.is_empty()
+            && frame.chars().all(|c| c.is_ascii_digit())
+            && !elem.is_empty()
+            && elem.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+fn target_arg_key(target: &str) -> &'static str {
+    if is_snapshot_ref(target) {
+        "ref"
+    } else {
+        "selector"
+    }
+}
+
 #[async_trait]
 impl BrowserAdapter for BrowseAdapter {
     fn name(&self) -> &'static str {
@@ -687,19 +711,27 @@ impl BrowserAdapter for BrowseAdapter {
     async fn act(&self, tab_id: &str, action: BrowserAction) -> Result<ActionResult, TabReleError> {
         let tab = parse_tab_id_arg(tab_id);
         let (tool, args) = match &action {
-            BrowserAction::Click { target } => ("click", json!({ "tab": tab, "ref": target })),
-            BrowserAction::Fill { target, value } => {
-                ("fill", json!({ "tab": tab, "ref": target, "value": value }))
-            }
-            BrowserAction::Type { target, text } => {
-                ("type", json!({ "tab": tab, "ref": target, "text": text }))
-            }
+            BrowserAction::Click { target } => (
+                "click",
+                json!({ "tab": tab, target_arg_key(target): target }),
+            ),
+            BrowserAction::Fill { target, value } => (
+                "fill",
+                json!({ "tab": tab, target_arg_key(target): target, "value": value }),
+            ),
+            BrowserAction::Type { target, text } => (
+                "type",
+                json!({ "tab": tab, target_arg_key(target): target, "text": text }),
+            ),
             BrowserAction::Press { key } => ("press", json!({ "tab": tab, "key": key })),
             BrowserAction::Select { target, value } => (
                 "select",
-                json!({ "tab": tab, "ref": target, "value": value }),
+                json!({ "tab": tab, target_arg_key(target): target, "value": value }),
             ),
-            BrowserAction::Hover { target } => ("hover", json!({ "tab": tab, "ref": target })),
+            BrowserAction::Hover { target } => (
+                "hover",
+                json!({ "tab": tab, target_arg_key(target): target }),
+            ),
             BrowserAction::Scroll { direction, amount } => (
                 "scroll",
                 json!({ "tab": tab, "direction": direction, "amount": amount.unwrap_or(400) }),
@@ -787,5 +819,16 @@ mod tests {
             PathBuf::from("/tmp/tabrele-test-xdg/data/browse/relay-token")
         );
         assert_eq!(cfg.relay_port, 19989);
+    }
+
+    #[test]
+    fn distinguishes_snapshot_refs_from_css_selectors() {
+        assert_eq!(target_arg_key("e12"), "ref");
+        assert_eq!(target_arg_key("a3"), "ref");
+        assert_eq!(target_arg_key("f1a3"), "ref");
+        assert_eq!(target_arg_key("f2e10"), "ref");
+        assert_eq!(target_arg_key("#q"), "selector");
+        assert_eq!(target_arg_key("button"), "selector");
+        assert_eq!(target_arg_key("input[name='email']"), "selector");
     }
 }
