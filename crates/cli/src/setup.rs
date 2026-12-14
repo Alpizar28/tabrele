@@ -78,7 +78,10 @@ pub async fn run_interactive_setup(
     println!("  Chrome: {}", report.chrome);
     println!("  systemd --user: {}", report.systemd_user);
     println!("  upstream browse: {}", report.upstream_browse);
-    println!("  opencode: {} | codex: {}", report.opencode, report.codex);
+    println!(
+        "  opencode: {} | codex: {} | claude: {} | cursor: {}",
+        report.opencode, report.codex, report.claude, report.cursor
+    );
 
     if non_interactive {
         if !cfg_path.exists() {
@@ -391,8 +394,21 @@ pub async fn run_interactive_setup(
             let (p, bak, _) = configure_mcp_client(McpClientTarget::Codex, None, false)?;
             println!("Updated {} (backup: {:?})", p.display(), bak);
         }
-        let skill_ans =
-            prompt("Install/update global TabRele Agent Skill (OpenCode & Codex)? [y/N]: ")?;
+        let cl_ans =
+            prompt("Opt-in: register tabrele-mcp in Claude Code config (with backup)? [y/N]: ")?;
+        if cl_ans.eq_ignore_ascii_case("y") {
+            let (p, bak, _) = configure_mcp_client(McpClientTarget::Claude, None, false)?;
+            println!("Updated {} (backup: {:?})", p.display(), bak);
+        }
+        let cu_ans =
+            prompt("Opt-in: register tabrele-mcp in Cursor config (with backup)? [y/N]: ")?;
+        if cu_ans.eq_ignore_ascii_case("y") {
+            let (p, bak, _) = configure_mcp_client(McpClientTarget::Cursor, None, false)?;
+            println!("Updated {} (backup: {:?})", p.display(), bak);
+        }
+        let skill_ans = prompt(
+            "Install/update global TabRele Agent Skill (OpenCode, Codex, Claude Code)? [y/N]: ",
+        )?;
         if skill_ans.eq_ignore_ascii_case("y") {
             let installed = install_global_skill()?;
             for p in installed {
@@ -717,6 +733,7 @@ fn install_global_skill() -> anyhow::Result<Vec<PathBuf>> {
     let dirs = [
         PathBuf::from(&home).join(".opencode/skills/tabrele"),
         PathBuf::from(&home).join(".codex/skills/tabrele"),
+        PathBuf::from(&home).join(".claude/skills/tabrele"),
         PathBuf::from(&home).join(".agents/skills/tabrele"),
     ];
     let mut written = Vec::new();

@@ -129,6 +129,8 @@ enum ShellArg {
 enum AgentArg {
     Opencode,
     Codex,
+    Claude,
+    Cursor,
 }
 
 #[derive(Debug, Subcommand)]
@@ -194,6 +196,9 @@ enum TabsAction {
     Cleanup {
         #[arg(long)]
         all_idle: bool,
+        /// Also safely close orphan agent tabs detected in the live adapter (never closes user tabs).
+        #[arg(long)]
+        orphans: bool,
     },
 }
 
@@ -303,6 +308,8 @@ async fn main() -> anyhow::Result<()> {
                 println!("  - upstream browse: {}", report.upstream_browse);
                 println!("  - opencode: {}", report.opencode);
                 println!("  - codex: {}", report.codex);
+                println!("  - claude: {}", report.claude);
+                println!("  - cursor: {}", report.cursor);
                 println!(
                     "  - config: {} (valid={})",
                     report.config_path, report.config_valid
@@ -499,9 +506,13 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
                 print_value(&val, cli.json)?;
             }
-            TabsAction::Cleanup { all_idle } => {
-                let val =
-                    call_daemon(sock_ref, "tabs.cleanup", json!({ "all_idle": all_idle })).await?;
+            TabsAction::Cleanup { all_idle, orphans } => {
+                let val = call_daemon(
+                    sock_ref,
+                    "tabs.cleanup",
+                    json!({ "all_idle": all_idle, "orphans": orphans }),
+                )
+                .await?;
                 print_value(&val, cli.json)?;
             }
         },
@@ -591,6 +602,8 @@ async fn main() -> anyhow::Result<()> {
             let target = match agent {
                 AgentArg::Opencode => McpClientTarget::OpenCode,
                 AgentArg::Codex => McpClientTarget::Codex,
+                AgentArg::Claude => McpClientTarget::Claude,
+                AgentArg::Cursor => McpClientTarget::Cursor,
             };
             let (path, backup, preview) =
                 configure_mcp_client(target, config_path.as_deref(), dry_run)?;

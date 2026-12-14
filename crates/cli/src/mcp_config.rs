@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 pub enum McpClientTarget {
     OpenCode,
     Codex,
+    Claude,
+    Cursor,
 }
 
 fn resolve_mcp_binary() -> String {
@@ -28,7 +30,7 @@ fn resolve_mcp_binary() -> String {
     "tabrele-mcp".to_string()
 }
 
-/// Surgically adds/updates the `tabrele` MCP entry in OpenCode or Codex config,
+/// Surgically adds/updates the `tabrele` MCP entry in an agent's config,
 /// creating a timestamped backup BEFORE writing and preserving all existing servers.
 pub fn configure_mcp_client(
     target: McpClientTarget,
@@ -51,6 +53,23 @@ pub fn configure_mcp_client(
     let updated = match target {
         McpClientTarget::OpenCode => update_opencode_json(&existing, &mcp_bin)?,
         McpClientTarget::Codex => update_codex_toml(&existing, &mcp_bin),
+        McpClientTarget::Claude => update_mcp_servers_json(
+            &existing,
+            json!({
+                "type": "stdio",
+                "command": mcp_bin,
+                "args": ["--agent-id", "claude"]
+            }),
+            "Claude Code",
+        )?,
+        McpClientTarget::Cursor => update_mcp_servers_json(
+            &existing,
+            json!({
+                "command": mcp_bin,
+                "args": ["--agent-id", "cursor"]
+            }),
+            "Cursor",
+        )?,
     };
 
     if dry_run {
@@ -83,7 +102,29 @@ fn default_client_config_path(target: McpClientTarget) -> PathBuf {
     match target {
         McpClientTarget::OpenCode => PathBuf::from(home).join(".config/opencode/opencode.json"),
         McpClientTarget::Codex => PathBuf::from(home).join(".codex/config.toml"),
+        McpClientTarget::Claude => PathBuf::from(home).join(".claude.json"),
+        McpClientTarget::Cursor => PathBuf::from(home).join(".cursor/mcp.json"),
     }
+}
+
+fn update_mcp_servers_json(existing: &str, entry: Value, label: &str) -> anyhow::Result<String> {
+    let mut root: Value = if existing.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(existing)
+            .with_context(|| format!("existing {label} config is not valid JSON"))?
+    };
+
+    let obj = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("{label} config root must be a JSON object"))?;
+    let servers = obj.entry("mcpServers").or_insert_with(|| json!({}));
+    let servers_obj = servers
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("`mcpServers` field in {label} config must be an object"))?;
+
+    servers_obj.insert("tabrele".to_string(), entry);
+    Ok(format!("{}\n", serde_json::to_string_pretty(&root)?))
 }
 
 fn update_opencode_json(existing: &str, mcp_bin: &str) -> anyhow::Result<String> {
@@ -111,8 +152,7 @@ fn update_opencode_json(existing: &str, mcp_bin: &str) -> anyhow::Result<String>
         "tabrele".to_string(),
         json!({
             "type": "local",
-            "command": [mcp_bin, "--agent-id", "opencode"],
-            "enabled": true
+            "command": [mcp_bin, "--agent-id", "opencode"]
         }),
     );
 
@@ -162,7 +202,7 @@ mod tests {
         assert!(parsed["mcp"]["servers"]["existing"].is_object());
         assert_eq!(parsed["mcp"]["servers"]["tabrele"]["type"], json!("local"));
         assert!(parsed["mcp"]["servers"]["tabrele"]["command"].is_array());
-        assert_eq!(parsed["mcp"]["servers"]["tabrele"]["enabled"], json!(true));
+        assert!(parsed["mcp"]["servers"]["tabrele"].get("enabled").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -180,6 +220,45 @@ mod tests {
         assert!(backup.unwrap().exists());
         assert!(content.contains("[mcp_servers.other]"));
         assert!(content.contains("[mcp_servers.tabrele]"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_existing_claude_and_cursor_json() {
+        let dir = std::env::temp_dir().join(format!("tabrele-cc-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let claude_path = dir.join("claude.json");
+        std::fs::write(
+            &claude_path,
+            r#"{"numStartups":3,"mcpServers":{"stitch":{"type":"http","url":"https://stitch.example"}}}"#,
+        )
+        .unwrap();
+        let (_, bak_c, content_c) =
+            configure_mcp_client(McpClientTarget::Claude, Some(&claude_path), false).unwrap();
+        assert!(bak_c.unwrap().exists());
+        let pc: Value = serde_json::from_str(&content_c).unwrap();
+        assert_eq!(pc["numStartups"], json!(3));
+        assert!(pc["mcpServers"]["stitch"].is_object());
+        assert_eq!(pc["mcpServers"]["tabrele"]["type"], json!("stdio"));
+
+        let cursor_path = dir.join("cursor-mcp.json");
+        std::fs::write(
+            &cursor_path,
+            r#"{"mcpServers":{"existing":{"command":"demo"}}}"#,
+        )
+        .unwrap();
+        let (_, bak_u, content_u) =
+            configure_mcp_client(McpClientTarget::Cursor, Some(&cursor_path), false).unwrap();
+        assert!(bak_u.unwrap().exists());
+        let pu: Value = serde_json::from_str(&content_u).unwrap();
+        assert!(pu["mcpServers"]["existing"].is_object());
+        assert_eq!(
+            pu["mcpServers"]["tabrele"]["args"],
+            json!(["--agent-id", "cursor"])
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

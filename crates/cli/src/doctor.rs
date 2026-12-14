@@ -14,6 +14,8 @@ pub struct DoctorReport {
     pub upstream_browse: String,
     pub opencode: String,
     pub codex: String,
+    pub claude: String,
+    pub cursor: String,
     pub config_path: String,
     pub config_valid: bool,
     pub daemon_socket_present: bool,
@@ -159,6 +161,15 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
     }
 
     let systemd_user = check_systemd_user(&mut warnings);
+    check_orphan_processes(&mut warnings);
+
+    let cursor = if std::fs::metadata("/usr/bin/cursor").is_ok()
+        || check_cmd("cursor", &["--version"]).is_some()
+    {
+        "installed".to_string()
+    } else {
+        "not found".to_string()
+    };
 
     DoctorReport {
         tabrele_version: env!("CARGO_PKG_VERSION"),
@@ -173,10 +184,42 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         upstream_browse: detect_upstream_browse(),
         opencode: check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string()),
         codex: check_cmd("codex", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        claude: check_cmd("claude", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        cursor,
         config_path: cfg_path.display().to_string(),
         config_valid,
         daemon_socket_present: sock_path.exists(),
         daemon_token_present: token_path.exists(),
         warnings,
+    }
+}
+
+fn check_orphan_processes(warnings: &mut Vec<String>) {
+    let Ok(out) = Command::new("ps").args(["-eo", "pid,args"]).output() else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut tabreled_count = 0usize;
+    let mut browse_serve_count = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if (trimmed.contains("/tabreled") || trimmed.contains(" tabreled"))
+            && !trimmed.contains("--check-config")
+        {
+            tabreled_count += 1;
+        }
+        if trimmed.contains("/browse serve") || trimmed.ends_with("browse serve") {
+            browse_serve_count += 1;
+        }
+    }
+    if tabreled_count > 1 {
+        warnings.push(format!(
+            "Detected {tabreled_count} running `tabreled` processes; run `tabrele service restart` to consolidate"
+        ));
+    }
+    if browse_serve_count > 1 {
+        warnings.push(format!(
+            "Detected {browse_serve_count} `browse serve` processes; check for an un-owned standalone relay"
+        ));
     }
 }
