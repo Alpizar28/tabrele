@@ -13,6 +13,7 @@ pub struct DoctorReport {
     pub systemd_user: String,
     pub upstream_browse: String,
     pub opencode: String,
+    pub codex: String,
     pub config_path: String,
     pub config_valid: bool,
     pub daemon_socket_present: bool,
@@ -30,7 +31,7 @@ fn check_cmd(bin: &str, args: &[&str]) -> Option<String> {
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
 }
 
-fn check_systemd_user() -> String {
+fn check_systemd_user(warnings: &mut Vec<String>) -> String {
     let sys_state = Command::new("systemctl")
         .args(["--user", "is-system-running"])
         .output()
@@ -46,10 +47,39 @@ fn check_systemd_user() -> String {
         .map(|s| s.lines().next().unwrap_or("").trim().to_string())
         .filter(|s| !s.is_empty());
     match (sys_state, svc_state) {
-        (Some(sys), Some(svc)) => format!("{sys} (tabreled.service: {svc})"),
+        (Some(sys), Some(svc)) => {
+            if svc != "active" && svc != "activating" {
+                warnings.push(format!(
+                    "tabreled.service state is '{svc}'; run `tabrele service start` or `tabrele logs`"
+                ));
+            }
+            if sys == "degraded" && svc == "active" {
+                let unrelated_failed = count_unrelated_failed_user_units();
+                if unrelated_failed > 0 {
+                    return format!(
+                        "degraded (tabreled.service: active; {unrelated_failed} unrelated user unit(s) failed)"
+                    );
+                }
+            }
+            format!("{sys} (tabreled.service: {svc})")
+        }
         (Some(sys), None) => sys,
         _ => "unavailable".to_string(),
     }
+}
+
+fn count_unrelated_failed_user_units() -> usize {
+    let Ok(out) = Command::new("systemctl")
+        .args(["--user", "--failed", "--no-legend", "--plain"])
+        .output()
+    else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter(|l| !l.contains("tabreled.service"))
+        .count()
 }
 
 pub fn detect_upstream_browse() -> String {
@@ -128,6 +158,8 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         }
     }
 
+    let systemd_user = check_systemd_user(&mut warnings);
+
     DoctorReport {
         tabrele_version: env!("CARGO_PKG_VERSION"),
         pinned_upstream: format!(
@@ -137,9 +169,10 @@ pub fn run_doctor(config_override: Option<&Path>, socket_override: Option<&Path>
         chrome: check_cmd("google-chrome", &["--version"])
             .or_else(|| check_cmd("chromium", &["--version"]))
             .unwrap_or_else(|| "not found".to_string()),
-        systemd_user: check_systemd_user(),
+        systemd_user,
         upstream_browse: detect_upstream_browse(),
         opencode: check_cmd("opencode", &["--version"]).unwrap_or_else(|| "not found".to_string()),
+        codex: check_cmd("codex", &["--version"]).unwrap_or_else(|| "not found".to_string()),
         config_path: cfg_path.display().to_string(),
         config_valid,
         daemon_socket_present: sock_path.exists(),

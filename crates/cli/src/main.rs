@@ -1,3 +1,4 @@
+mod chrome;
 mod doctor;
 mod mcp_config;
 mod service;
@@ -15,6 +16,7 @@ use tabrele_core::{
     TabReleConfig, default_config_path, default_log_dir, default_socket_path, default_token_path,
 };
 
+use crate::chrome::discover_chrome_profiles;
 use crate::doctor::run_doctor;
 use crate::mcp_config::{McpClientTarget, configure_mcp_client};
 use crate::service::{control_service, install_service};
@@ -50,10 +52,16 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Interactive guided setup for profiles, systemd --user service, and opt-in MCP clients.
+    /// Interactive guided setup for profiles, extension pairing, systemd --user service, and opt-in MCP clients.
     Setup {
         #[arg(long)]
         non_interactive: bool,
+        /// Skip starter setup and jump directly to pairing/linking unlinked profiles.
+        #[arg(long)]
+        pair_only: bool,
+        /// Open Chrome Web Store extension listing in selected profiles missing the extension.
+        #[arg(long)]
+        open_store: bool,
     },
     /// Query live daemon status and profile/tab summary.
     Status,
@@ -267,8 +275,13 @@ async fn main() -> anyhow::Result<()> {
             let out = json!({ "initialized": cfg_path.display().to_string() });
             print_value(&out, cli.json)?;
         }
-        Commands::Setup { non_interactive } => {
-            run_interactive_setup(&cfg_path, non_interactive)?;
+        Commands::Setup {
+            non_interactive,
+            pair_only,
+            open_store,
+        } => {
+            run_interactive_setup(&cfg_path, sock_ref, non_interactive, pair_only, open_store)
+                .await?;
         }
         Commands::Status => {
             let val = call_daemon(sock_ref, "status", json!({})).await?;
@@ -285,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("  - systemd --user: {}", report.systemd_user);
                 println!("  - upstream browse: {}", report.upstream_browse);
                 println!("  - opencode: {}", report.opencode);
+                println!("  - codex: {}", report.codex);
                 println!(
                     "  - config: {} (valid={})",
                     report.config_path, report.config_valid
@@ -437,7 +451,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             ProfilesAction::Discover => {
-                let chrome_profiles = discover_chrome_profile_names();
+                let chrome_profiles = discover_chrome_profiles();
                 let live_browsers =
                     if sock_ref.is_some_and(|p| p.exists()) || default_socket_path().exists() {
                         let cfg = if cfg_path.exists() {
@@ -591,39 +605,4 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
-}
-
-fn discover_chrome_profile_names() -> Vec<Value> {
-    let home = match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() => h,
-        _ => return Vec::new(),
-    };
-    let local_state = PathBuf::from(home).join(".config/google-chrome/Local State");
-    let Ok(raw) = std::fs::read_to_string(local_state) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    let Some(cache) = parsed
-        .get("profile")
-        .and_then(|p| p.get("info_cache"))
-        .and_then(Value::as_object)
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (dir, info) in cache {
-        let name = info.get("name").and_then(Value::as_str).unwrap_or(dir);
-        let given = info
-            .get("gaia_given_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        out.push(json!({
-            "profile_dir": dir,
-            "display_name": name,
-            "given_name": given,
-        }));
-    }
-    out
 }
