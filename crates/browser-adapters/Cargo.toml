@@ -5,10 +5,13 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Browser backend adapters for TabRele, including the pinned anomalyco/browse adapter contract and deterministic mock adapter."
+description = "Browser backend adapters for TabRele, including live anomalyco/browse HTTP + supervisor adapter and deterministic mock adapter."
 
 [dependencies]
 async-trait.workspace = true
+reqwest.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tabrele-core.workspace = true
 tokio.workspace = true
+tracing.workspace = true
