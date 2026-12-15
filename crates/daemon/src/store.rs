@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tabrele_core::{
     ConnectionState, ManagedTab, ProfileAlias, ProfilePolicy, ProfileRecord, ProfileSpec, TabOwner,
-    TabReleConfig, TabState, extract_host, redact_sensitive,
+    TabReleConfig, TabState, extract_host, redact_sensitive, restrict_path_permissions,
 };
 
 /// Embedded SQLite schema for TabRele control-plane persistence (WAL + foreign keys).
@@ -105,9 +105,11 @@ impl StateStore {
             std::fs::create_dir_all(parent).with_context(|| {
                 format!("failed to create state directory {}", parent.display())
             })?;
+            let _ = restrict_path_permissions(parent, true);
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open sqlite db at {}", path.display()))?;
+        let _ = restrict_path_permissions(path, false);
         Self::migrate_conn(&conn)?;
         Ok(Self { conn })
     }

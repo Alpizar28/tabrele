@@ -7,6 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tabrele_browser_adapters::{BROWSE_EXTENSION_ID, BROWSE_EXTENSION_STORE_URL};
 use tabrele_core::fold_diacritics;
+#[cfg(not(windows))]
+use tabrele_core::user_home_dir;
 
 /// Metadata discovered read-only from Chrome/Chromium's `Local State` and extension folder.
 /// Never reads cookies, tokens, history, or credentials.
@@ -18,22 +20,154 @@ pub struct ChromeLocalProfile {
     pub extension_installed: bool,
 }
 
-/// Discovers Chrome/Chromium local profiles across `~/.config/google-chrome` and `~/.config/chromium`.
+/// Discovers Chrome/Chromium local profiles across platform user-data directories.
 pub fn discover_chrome_profiles() -> Vec<ChromeLocalProfile> {
-    let Ok(home) = std::env::var("HOME") else {
-        return Vec::new();
-    };
-    if home.is_empty() {
-        return Vec::new();
-    }
-    for rel in [".config/google-chrome", ".config/chromium"] {
-        let root = PathBuf::from(&home).join(rel);
+    for root in chrome_user_data_roots() {
         let found = discover_chrome_profiles_in(&root);
         if !found.is_empty() {
             return found;
         }
     }
     Vec::new()
+}
+
+/// Returns candidate Chrome/Chromium User Data directories for the current OS.
+pub fn chrome_user_data_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            let base = PathBuf::from(local);
+            roots.push(base.join("Google").join("Chrome").join("User Data"));
+            roots.push(base.join("Chromium").join("User Data"));
+            roots.push(base.join("Google").join("Chrome Beta").join("User Data"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = user_home_dir() {
+            let base = home.join("Library").join("Application Support");
+            roots.push(base.join("Google").join("Chrome"));
+            roots.push(base.join("Chromium"));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(home) = user_home_dir() {
+            for rel in [".config/google-chrome", ".config/chromium"] {
+                roots.push(home.join(rel));
+            }
+        }
+    }
+    roots
+}
+
+/// Finds an installed Google Chrome or Chromium executable path on the current OS.
+pub fn find_chrome_binary() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key)
+                && !base.is_empty()
+            {
+                let b = PathBuf::from(base);
+                candidates.push(
+                    b.join("Google")
+                        .join("Chrome")
+                        .join("Application")
+                        .join("chrome.exe"),
+                );
+                candidates.push(b.join("Chromium").join("Application").join("chrome.exe"));
+            }
+        }
+        for cand in candidates {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                let cand = dir.join("chrome.exe");
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        ["google-chrome", "chromium", "chromium-browser"]
+            .into_iter()
+            .find_map(|candidate| {
+                Command::new("which")
+                    .arg(candidate)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .map(|s| PathBuf::from(s.trim()))
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
+    }
+}
+
+/// Detects the installed Chrome/Chromium version string for diagnostics.
+pub fn detect_chrome_version() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let bin = find_chrome_binary()?;
+        // Fast, zero-process detection: inspect versioned subdirectories under Chrome\Application\
+        // or the `Last Version` file in User Data.
+        if let Some(app_dir) = bin.parent()
+            && let Ok(entries) = std::fs::read_dir(app_dir)
+        {
+            let mut versions: Vec<String> = entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|name| {
+                    let mut parts = name.split('.');
+                    parts.clone().count() >= 3
+                        && parts.all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                })
+                .collect();
+            versions.sort();
+            if let Some(latest) = versions.pop() {
+                return Some(format!("Google Chrome {latest} ({})", bin.display()));
+            }
+        }
+        for root in chrome_user_data_roots() {
+            let lv = root.join("Last Version");
+            if let Ok(ver) = std::fs::read_to_string(lv) {
+                let trimmed = ver.trim();
+                if !trimmed.is_empty() {
+                    return Some(format!("Google Chrome {trimmed} ({})", bin.display()));
+                }
+            }
+        }
+        Some(format!("found at {}", bin.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        for bin in ["google-chrome", "chromium", "chromium-browser"] {
+            if let Some(out) = Command::new(bin)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(out);
+            }
+        }
+        None
+    }
 }
 
 /// Read-only discovery from a specific Chrome/Chromium user data root directory.
@@ -141,23 +275,13 @@ fn slugify(raw: &str) -> String {
 /// Opens the Chrome Web Store listing for the upstream `browse` extension in a specific Chrome
 /// profile window without restarting Chrome or closing any user tabs.
 pub fn open_extension_store_in_profile(profile_dir: &str) -> anyhow::Result<()> {
-    let bin = ["google-chrome", "chromium", "chromium-browser"]
-        .into_iter()
-        .find(|candidate| {
-            Command::new("which")
-                .arg(candidate)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "no Chrome or Chromium binary found in PATH; open {BROWSE_EXTENSION_STORE_URL} manually"
-            )
-        })?;
+    let bin = find_chrome_binary().ok_or_else(|| {
+        anyhow::anyhow!(
+            "no Chrome or Chromium binary found; open {BROWSE_EXTENSION_STORE_URL} manually"
+        )
+    })?;
 
-    Command::new(bin)
+    Command::new(&bin)
         .arg(format!("--profile-directory={profile_dir}"))
         .arg(BROWSE_EXTENSION_STORE_URL)
         .stdin(Stdio::null())

@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build-linux-release:
+  build-linux-x64:
     name: Build Linux x86_64 release artifacts
     runs-on: ubuntu-24.04
     steps:
@@ -19,21 +19,109 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x64
 
       - name: Package archive and SHA256SUMS
-        run: bash scripts/package-release.sh "$GITHUB_REF_NAME"
+        run: |
+          bash scripts/package-release.sh "$GITHUB_REF_NAME"
+          mv dist/SHA256SUMS dist/SHA256SUMS.x86_64-unknown-linux-gnu
 
       - name: Verify release archive installs cleanly
         run: |
-          (cd dist && sha256sum -c SHA256SUMS)
-          read -r checksum archive < dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS.x86_64-unknown-linux-gnu)
+          read -r checksum archive < dist/SHA256SUMS.x86_64-unknown-linux-gnu
           ./scripts/test-install-uninstall.sh --tarball "$PWD/dist/$archive" --sha256 "$checksum"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: |
+            dist/tabrele-*.tar.gz
+            dist/SHA256SUMS.x86_64-unknown-linux-gnu
+
+  build-windows-x64:
+    name: Build Windows x64 release artifacts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x64
+
+      - name: Package Windows x64 archive and SHA256SUMS
+        shell: pwsh
+        run: .\scripts\package-release.ps1 -Tag $env:GITHUB_REF_NAME -Target x86_64-pc-windows-msvc
+
+      - name: Verify Windows x64 release archive installs cleanly
+        shell: pwsh
+        run: |
+          $line = (Get-Content dist/SHA256SUMS.x86_64-pc-windows-msvc -Raw).Trim()
+          $parts = $line -split '\s+'
+          .\scripts\test-install-uninstall.ps1 -Archive "$PWD\dist\$($parts[1])" -Sha256 $parts[0]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/tabrele-*.zip
+            dist/SHA256SUMS.x86_64-pc-windows-msvc
+
+  build-windows-arm64:
+    name: Build Windows ARM64 release artifacts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain (Windows ARM64 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-arm64
+
+      - name: Package Windows ARM64 archive and SHA256SUMS
+        shell: pwsh
+        run: .\scripts\package-release.ps1 -Tag $env:GITHUB_REF_NAME -Target aarch64-pc-windows-msvc -SkipVersionCheck
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-arm64
+          path: |
+            dist/tabrele-*.zip
+            dist/SHA256SUMS.aarch64-pc-windows-msvc
+
+  publish-release:
+    name: Publish multi-platform GitHub Release
+    needs: [build-linux-x64, build-windows-x64, build-windows-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine and verify unified SHA256SUMS
+        run: |
+          cd artifacts
+          cat SHA256SUMS.* | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/tabrele-*.tar.gz
-            dist/SHA256SUMS
+            artifacts/tabrele-*.tar.gz
+            artifacts/tabrele-*.zip
+            artifacts/SHA256SUMS
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

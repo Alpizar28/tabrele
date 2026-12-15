@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde_json::{Value, json};
+use tabrele_core::{default_bin_dir, user_home_dir};
 
 #[derive(Debug, Clone, Copy)]
 pub enum McpClientTarget {
@@ -13,8 +14,17 @@ pub enum McpClientTarget {
 }
 
 fn resolve_mcp_binary() -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        let local_bin = PathBuf::from(home).join(".local/bin/tabrele-mcp");
+    let exe_name = if cfg!(windows) {
+        "tabrele-mcp.exe"
+    } else {
+        "tabrele-mcp"
+    };
+    let default_bin = default_bin_dir().join(exe_name);
+    if default_bin.is_file() {
+        return default_bin.display().to_string();
+    }
+    if let Some(home) = user_home_dir() {
+        let local_bin = home.join(".local").join("bin").join(exe_name);
         if local_bin.is_file() {
             return local_bin.display().to_string();
         }
@@ -22,12 +32,12 @@ fn resolve_mcp_binary() -> String {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("tabrele-mcp");
+        let sibling = dir.join(exe_name);
         if sibling.is_file() {
             return sibling.display().to_string();
         }
     }
-    "tabrele-mcp".to_string()
+    exe_name.to_string()
 }
 
 /// Surgically adds/updates the `tabrele` MCP entry in an agent's config,
@@ -98,12 +108,12 @@ pub fn configure_mcp_client(
 }
 
 fn default_client_config_path(target: McpClientTarget) -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let home = user_home_dir().unwrap_or_else(|| PathBuf::from("."));
     match target {
-        McpClientTarget::OpenCode => PathBuf::from(home).join(".config/opencode/opencode.json"),
-        McpClientTarget::Codex => PathBuf::from(home).join(".codex/config.toml"),
-        McpClientTarget::Claude => PathBuf::from(home).join(".claude.json"),
-        McpClientTarget::Cursor => PathBuf::from(home).join(".cursor/mcp.json"),
+        McpClientTarget::OpenCode => home.join(".config").join("opencode").join("opencode.json"),
+        McpClientTarget::Codex => home.join(".codex").join("config.toml"),
+        McpClientTarget::Claude => home.join(".claude.json"),
+        McpClientTarget::Cursor => home.join(".cursor").join("mcp.json"),
     }
 }
 
@@ -170,9 +180,10 @@ fn update_codex_toml(existing: &str, mcp_bin: &str) -> String {
     if !out.is_empty() {
         out.push('\n');
     }
+    let escaped_bin = mcp_bin.replace('\\', "\\\\").replace('"', "\\\"");
     out.push_str(&format!(
         "[mcp_servers.tabrele]\n\
-command = \"{mcp_bin}\"\n\
+command = \"{escaped_bin}\"\n\
 args = [\"--agent-id\", \"codex\"]\n"
     ));
     out

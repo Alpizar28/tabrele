@@ -12,7 +12,7 @@ use tabrele_core::{
     default_state_db_path, default_token_path,
 };
 use tabrele_daemon::{
-    OrchestrationEngine, RotatingFileWriter, StateStore, ensure_auth_token, serve_unix,
+    OrchestrationEngine, RotatingFileWriter, StateStore, ensure_auth_token, serve_ipc_with_shutdown,
 };
 use tokio::sync::watch;
 use tracing::info;
@@ -127,9 +127,10 @@ async fn main() -> anyhow::Result<()> {
             .map(Arc::new);
 
     let (stop_tx, stop_rx) = watch::channel(false);
+    let signal_stop_tx = stop_tx.clone();
     tokio::spawn(async move {
         wait_for_shutdown().await;
-        let _ = stop_tx.send(true);
+        let _ = signal_stop_tx.send(true);
     });
 
     let req_timeout = Duration::from_secs(cfg.daemon.request_timeout_secs.max(1));
@@ -145,7 +146,7 @@ async fn main() -> anyhow::Result<()> {
                 logger,
             )?);
             engine.sync_adapter_state().await;
-            run_with_engine(engine, &socket_path, token, req_timeout, stop_rx).await?;
+            run_with_engine(engine, &socket_path, token, req_timeout, stop_rx, stop_tx).await?;
         }
         AdapterKind::Browse => {
             let binary_path = args
@@ -182,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
                 token,
                 req_timeout,
                 stop_rx,
+                stop_tx,
             )
             .await?;
             engine.adapter().shutdown().await;
@@ -206,6 +208,7 @@ async fn run_with_engine<A: tabrele_core::BrowserAdapter + 'static>(
     token: String,
     req_timeout: Duration,
     stop_rx: watch::Receiver<bool>,
+    stop_tx: watch::Sender<bool>,
 ) -> anyhow::Result<()> {
     let hb_engine = Arc::clone(&engine);
     let hb_stop = stop_rx.clone();
@@ -223,12 +226,13 @@ async fn run_with_engine<A: tabrele_core::BrowserAdapter + 'static>(
     });
 
     info!(socket = %socket_path.display(), "tabreled IPC listening");
-    serve_unix(
+    serve_ipc_with_shutdown(
         socket_path,
         token,
         req_timeout,
         engine,
         wait_for_stop(stop_rx),
+        Some(stop_tx),
     )
     .await?;
 

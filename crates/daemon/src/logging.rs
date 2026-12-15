@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tabrele_core::redact_sensitive;
+use tabrele_core::{redact_sensitive, restrict_path_permissions};
 
 /// Size-rotating, sensitive-data-redacting local log writer (`$XDG_STATE_HOME/tabrele/logs/tabreled.log`).
 pub struct RotatingFileWriter {
@@ -17,8 +17,10 @@ impl RotatingFileWriter {
     pub fn new(path: PathBuf, max_bytes: u64, max_files: usize) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+            let _ = restrict_path_permissions(parent, true);
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let _ = restrict_path_permissions(&path, false);
         Ok(Self {
             path,
             max_bytes: max_bytes.max(4096),

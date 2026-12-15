@@ -7,6 +7,7 @@ use tabrele_browser_adapters::{BROWSE_EXTENSION_STORE_URL, BrowseAdapter, Browse
 use tabrele_core::{
     AdapterProfile, BrowserAdapter, DaemonClient, ProfileAlias, ProfilePolicy, ProfileSpec,
     TabReleConfig, default_socket_path, default_token_path, fold_diacritics,
+    is_ipc_endpoint_active, user_home_dir,
 };
 
 use crate::chrome::{
@@ -75,8 +76,13 @@ pub async fn run_interactive_setup(
 ) -> anyhow::Result<()> {
     println!("=== TabRele Guided Setup ===");
     let report = run_doctor(Some(cfg_path), socket_override);
+    let svc_label = if cfg!(windows) {
+        "service (Windows)"
+    } else {
+        "systemd --user"
+    };
     println!("  Chrome: {}", report.chrome);
-    println!("  systemd --user: {}", report.systemd_user);
+    println!("  {svc_label}: {}", report.systemd_user);
     println!("  upstream browse: {}", report.upstream_browse);
     println!(
         "  opencode: {} | codex: {} | claude: {} | cursor: {}",
@@ -117,15 +123,18 @@ pub async fn run_interactive_setup(
     let sock_path = socket_override
         .map(Path::to_path_buf)
         .unwrap_or_else(default_socket_path);
-    if !sock_path.exists() && cfg_path.exists() {
-        let ans = prompt(
-            "tabreled daemon socket is not active. Install, enable, and start tabreled.service now? [Y/n]: ",
-        )?;
+    if !is_ipc_endpoint_active(&sock_path) && cfg_path.exists() {
+        let prompt_msg = if cfg!(windows) {
+            "tabreled daemon is not active. Install, enable autostart, and start background service now? [Y/n]: "
+        } else {
+            "tabreled daemon socket is not active. Install, enable, and start tabreled.service now? [Y/n]: "
+        };
+        let ans = prompt(prompt_msg)?;
         if ans.is_empty() || ans.eq_ignore_ascii_case("y") {
             let unit = install_service(true)?;
             control_service("start")?;
             wait_for_socket(&sock_path, 30).await;
-            println!("Started systemd service ({})", unit.display());
+            println!("Started background service ({})", unit.display());
         }
     }
 
@@ -141,9 +150,12 @@ pub async fn run_interactive_setup(
 
     println!("\nDetected Profiles:");
     if rows.is_empty() {
-        println!(
-            "  (No Chrome local profiles found in ~/.config/google-chrome or configured yet.)"
-        );
+        let chrome_hint = if cfg!(windows) {
+            "%LOCALAPPDATA%\\Google\\Chrome\\User Data"
+        } else {
+            "~/.config/google-chrome"
+        };
+        println!("  (No Chrome local profiles found in {chrome_hint} or configured yet.)");
     }
     for (idx, row) in rows.iter().enumerate() {
         let alias_col = row.alias.as_deref().unwrap_or("-");
@@ -326,17 +338,20 @@ pub async fn run_interactive_setup(
         if config_changed || !cfg_path.exists() {
             save_config(cfg_path, &cfg)?;
             println!("Saved configuration at {}", cfg_path.display());
-            if sock_path.exists() {
+            if is_ipc_endpoint_active(&sock_path) {
                 let _ = control_service("restart");
                 wait_for_socket(&sock_path, 30).await;
             }
         }
     }
 
-    if !sock_path.exists() {
-        let ans = prompt(
-            "tabreled daemon is not running yet. Install, enable, and start systemd --user service now? [Y/n]: ",
-        )?;
+    if !is_ipc_endpoint_active(&sock_path) {
+        let prompt_msg = if cfg!(windows) {
+            "tabreled daemon is not running yet. Install, enable autostart, and start background service now? [Y/n]: "
+        } else {
+            "tabreled daemon is not running yet. Install, enable, and start systemd --user service now? [Y/n]: "
+        };
+        let ans = prompt(prompt_msg)?;
         if ans.is_empty() || ans.eq_ignore_ascii_case("y") {
             let unit = install_service(true)?;
             control_service("start")?;
@@ -721,7 +736,7 @@ fn save_config(path: &Path, cfg: &TabReleConfig) -> anyhow::Result<()> {
 
 async fn wait_for_socket(sock: &Path, attempts: u32) {
     for _ in 0..attempts {
-        if sock.exists() {
+        if is_ipc_endpoint_active(sock) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -729,12 +744,13 @@ async fn wait_for_socket(sock: &Path, attempts: u32) {
 }
 
 fn install_global_skill() -> anyhow::Result<Vec<PathBuf>> {
-    let home = std::env::var("HOME")?;
+    let home =
+        user_home_dir().ok_or_else(|| anyhow::anyhow!("cannot resolve user home directory"))?;
     let dirs = [
-        PathBuf::from(&home).join(".opencode/skills/tabrele"),
-        PathBuf::from(&home).join(".codex/skills/tabrele"),
-        PathBuf::from(&home).join(".claude/skills/tabrele"),
-        PathBuf::from(&home).join(".agents/skills/tabrele"),
+        home.join(".opencode").join("skills").join("tabrele"),
+        home.join(".codex").join("skills").join("tabrele"),
+        home.join(".claude").join("skills").join("tabrele"),
+        home.join(".agents").join("skills").join("tabrele"),
     ];
     let mut written = Vec::new();
     for dir in dirs {
