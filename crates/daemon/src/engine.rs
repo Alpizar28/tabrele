@@ -1841,7 +1841,7 @@ fn read_process_rss_kb() -> Option<u64> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let pid = std::process::id();
-        let out = std::process::Command::new("tasklist")
+        let out = std::process::Command::new(tabrele_core::system32_exe("tasklist.exe"))
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()

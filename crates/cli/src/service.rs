@@ -94,8 +94,9 @@ mod win_service {
 
     use anyhow::Context;
     use tabrele_core::{
-        IpcRequest, default_bin_dir, default_config_path, default_socket_path,
-        default_state_db_path, default_token_path, is_ipc_endpoint_active, read_windows_pipe_name,
+        IpcRequest, current_user_sid, default_bin_dir, default_config_path, default_socket_path,
+        default_state_db_path, default_token_path, is_ipc_endpoint_active,
+        is_windows_process_alive, read_windows_pipe_name, restrict_path_permissions, system32_exe,
         user_home_dir, windows_pipe_name_for_path,
     };
 
@@ -103,8 +104,8 @@ mod win_service {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const TASK_NAME: &str = "TabReleDaemon";
-    const REG_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const REG_RUN_VALUE: &str = "TabRele";
+    const LEGACY_REG_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const LEGACY_REG_RUN_VALUE: &str = "TabRele";
 
     fn state_dir() -> PathBuf {
         default_state_db_path()
@@ -159,6 +160,7 @@ mod win_service {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
+            .replace('\'', "&apos;")
     }
 
     fn write_utf16_le_bom(path: &Path, content: &str) -> anyhow::Result<()> {
@@ -169,28 +171,52 @@ mod win_service {
         }
         std::fs::write(path, bytes)
             .with_context(|| format!("failed to write {}", path.display()))?;
+        let _ = restrict_path_permissions(path, false);
         Ok(())
     }
 
-    fn register_scheduled_task(bin: &Path, cfg: &Path) -> anyhow::Result<PathBuf> {
-        let xml_path = task_xml_path();
-        if let Some(parent) = xml_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
+    fn render_task_xml(bin: &Path, cfg: &Path, enable_logon_trigger: bool) -> String {
         let cmd_esc = xml_escape(&bin.display().to_string());
         let args_esc = xml_escape(&format!("--config \"{}\"", cfg.display()));
-        let xml = format!(
+        let sid_opt = current_user_sid();
+
+        let triggers = if enable_logon_trigger {
+            if let Some(sid) = sid_opt {
+                format!(
+                    "  <Triggers>\r\n    <LogonTrigger>\r\n      <Enabled>true</Enabled>\r\n      <UserId>{sid}</UserId>\r\n    </LogonTrigger>\r\n  </Triggers>\r\n"
+                )
+            } else {
+                "  <Triggers>\r\n    <LogonTrigger>\r\n      <Enabled>true</Enabled>\r\n    </LogonTrigger>\r\n  </Triggers>\r\n"
+                    .to_string()
+            }
+        } else {
+            "  <Triggers />\r\n".to_string()
+        };
+
+        let principals = if let Some(sid) = sid_opt {
+            format!(
+                "  <Principals>\r\n    <Principal id=\"Author\">\r\n      <UserId>{sid}</UserId>\r\n      <LogonType>InteractiveToken</LogonType>\r\n      <RunLevel>LeastPrivilege</RunLevel>\r\n    </Principal>\r\n  </Principals>\r\n"
+            )
+        } else {
+            String::new()
+        };
+
+        format!(
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
   <RegistrationInfo>\r\n\
     <Description>TabRele Local Browser Orchestration Daemon</Description>\r\n\
   </RegistrationInfo>\r\n\
-  <Triggers />\r\n\
+{triggers}\
+{principals}\
   <Settings>\r\n\
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <RestartOnFailure>\r\n\
+      <Interval>PT1M</Interval>\r\n\
+      <Count>3</Count>\r\n\
+    </RestartOnFailure>\r\n\
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
     <Hidden>true</Hidden>\r\n\
     <Enabled>true</Enabled>\r\n\
@@ -202,10 +228,24 @@ mod win_service {
     </Exec>\r\n\
   </Actions>\r\n\
 </Task>\r\n"
-        );
+        )
+    }
+
+    fn register_scheduled_task(
+        bin: &Path,
+        cfg: &Path,
+        enable_logon: bool,
+    ) -> anyhow::Result<PathBuf> {
+        let xml_path = task_xml_path();
+        if let Some(parent) = xml_path.parent() {
+            std::fs::create_dir_all(parent)?;
+            let _ = restrict_path_permissions(parent, true);
+        }
+
+        let xml = render_task_xml(bin, cfg, enable_logon);
         write_utf16_le_bom(&xml_path, &xml)?;
 
-        let out = Command::new("schtasks")
+        let out = Command::new(system32_exe("schtasks.exe"))
             .args(["/Create", "/TN", TASK_NAME, "/XML"])
             .arg(&xml_path)
             .arg("/F")
@@ -222,45 +262,46 @@ mod win_service {
     pub fn install_service(enable: bool) -> anyhow::Result<PathBuf> {
         let bin = resolve_tabreled_binary()?;
         let cfg = default_config_path();
-        let xml_path = register_scheduled_task(&bin, &cfg)?;
+        let xml_path = register_scheduled_task(&bin, &cfg, enable)?;
 
-        if enable {
-            // Trigger the registered hidden Task Scheduler task at user logon (works without admin and under Restricted ExecutionPolicy).
-            let run_cmd = format!("schtasks.exe /Run /TN \"{TASK_NAME}\"");
-            let out = Command::new("reg")
-                .args([
-                    "add",
-                    REG_RUN_KEY,
-                    "/v",
-                    REG_RUN_VALUE,
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &run_cmd,
-                    "/f",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .context("failed to execute reg.exe to configure user autostart")?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                anyhow::bail!("reg add failed: {}", stderr.trim());
-            }
-        }
+        // Clean up any legacy HKCU\Run entry so logon autostart is handled strictly by Task Scheduler LogonTrigger (no console flash).
+        let _ = Command::new(system32_exe("reg.exe"))
+            .args([
+                "delete",
+                LEGACY_REG_RUN_KEY,
+                "/v",
+                LEGACY_REG_RUN_VALUE,
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
 
         Ok(xml_path)
     }
 
     pub fn is_autostart_enabled() -> bool {
-        Command::new("reg")
-            .args(["query", REG_RUN_KEY, "/v", REG_RUN_VALUE])
+        if let Ok(out) = Command::new(system32_exe("schtasks.exe"))
+            .args(["/Query", "/TN", TASK_NAME, "/XML"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("<LogonTrigger>") {
+                return true;
+            }
+        }
+        Command::new(system32_exe("reg.exe"))
+            .args(["query", LEGACY_REG_RUN_KEY, "/v", LEGACY_REG_RUN_VALUE])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .is_ok_and(|o| o.status.success())
     }
 
     fn is_task_registered() -> bool {
-        Command::new("schtasks")
+        Command::new(system32_exe("schtasks.exe"))
             .args(["/Query", "/TN", TASK_NAME])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -283,17 +324,8 @@ mod win_service {
             })
     }
 
-    fn is_pid_running(pid: u32) -> bool {
-        let Ok(out) = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        let token = format!("\"{pid}\"");
-        text.lines().any(|l| l.contains(&token))
+    fn is_tabreled_pid(pid: u32) -> bool {
+        is_windows_process_alive(pid, Some("tabreled.exe"))
     }
 
     fn try_graceful_ipc_shutdown() -> bool {
@@ -344,8 +376,8 @@ mod win_service {
 
         // Prefer launching via Windows Task Scheduler so tabreled runs fully detached from caller terminals/Job Objects.
         let launched_via_task =
-            if is_task_registered() || register_scheduled_task(&bin, &cfg).is_ok() {
-                Command::new("schtasks")
+            if is_task_registered() || register_scheduled_task(&bin, &cfg, false).is_ok() {
+                Command::new(system32_exe("schtasks.exe"))
                     .args(["/Run", "/TN", TASK_NAME])
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
@@ -398,7 +430,7 @@ mod win_service {
 
         if try_graceful_ipc_shutdown() {
             for _ in 0..30 {
-                if !is_ipc_endpoint_active(&sock) && pid.is_none_or(|p| !is_pid_running(p)) {
+                if !is_ipc_endpoint_active(&sock) && pid.is_none_or(|p| !is_tabreled_pid(p)) {
                     let _ = std::fs::remove_file(pid_file_path());
                     return Ok("stopped cleanly".to_string());
                 }
@@ -406,20 +438,21 @@ mod win_service {
             }
         }
 
-        let _ = Command::new("schtasks")
+        let _ = Command::new(system32_exe("schtasks.exe"))
             .args(["/End", "/TN", TASK_NAME])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
 
+        // Guard against PID reuse: only terminate if the PID still belongs specifically to `tabreled.exe`.
         if let Some(p) = pid
-            && is_pid_running(p)
+            && is_tabreled_pid(p)
         {
-            let _ = Command::new("taskkill")
+            let _ = Command::new(system32_exe("taskkill.exe"))
                 .args(["/PID", &p.to_string(), "/T", "/F"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
             for _ in 0..20 {
-                if !is_pid_running(p) {
+                if !is_tabreled_pid(p) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -444,7 +477,7 @@ mod win_service {
             let pid_part = read_pid().map(|p| format!("pid={p}, ")).unwrap_or_default();
             format!("active ({pid_part}{autostart})")
         } else if let Some(p) = read_pid()
-            && is_pid_running(p)
+            && is_tabreled_pid(p)
         {
             format!("starting (pid={p}, {autostart})")
         } else {

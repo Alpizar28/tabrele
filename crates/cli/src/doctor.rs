@@ -313,7 +313,7 @@ fn check_orphan_processes(warnings: &mut Vec<String>) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let count_image = |image: &str| -> usize {
-        let Ok(out) = Command::new("tasklist")
+        let Ok(out) = Command::new(tabrele_core::system32_exe("tasklist.exe"))
             .args(["/FI", &format!("IMAGENAME eq {image}"), "/FO", "CSV", "/NH"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()

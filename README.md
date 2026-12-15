@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14B8A6.svg" alt="MIT License"></a>
   <a href="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml"><img src="https://github.com/Alpizar28/tabrele/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/rust-1.89%2B-F8FAFC?labelColor=111317" alt="Rust 1.89+">
-  <img src="https://img.shields.io/badge/release-v0.1.0--rc.1%20Prerelease-2DD4BF?labelColor=111317" alt="v0.1.0-rc.1 Prerelease">
+  <img src="https://img.shields.io/badge/release-v0.1.0--rc.2%20Prerelease-2DD4BF?labelColor=111317" alt="v0.1.0-rc.2 Prerelease">
 </p>
 
 # TabRele
@@ -49,58 +49,70 @@ TabRele gives AI agents ([OpenCode](https://opencode.ai), Codex, Claude Code, Cu
 
 ## Quickstart
 
-Install TabRele (from the verified release candidate tarball or from source) and wire your local Chrome profiles in one pass:
+Install TabRele from precompiled release binaries (no Rust or C compiler required) or build from source, then wire your local Chrome profiles in one pass:
+
+### Linux (`x86_64`)
 
 ```bash
 # Option A: Install verified Linux x86_64 release candidate binaries + global Agent Skill
-curl -fsSLO https://raw.githubusercontent.com/Alpizar28/tabrele/v0.1.0-rc.1/scripts/install.sh
-bash install.sh --release v0.1.0-rc.1 --install-skills
+curl -fsSLO https://raw.githubusercontent.com/Alpizar28/tabrele/v0.1.0-rc.2/scripts/install.sh
+bash install.sh --release v0.1.0-rc.2 --install-skills
 
 # Option B: Build from source
 git clone https://github.com/Alpizar28/tabrele.git && cd tabrele
 ./scripts/install.sh --from-source --install-skills
 ```
 
-Make sure pinned upstream `anomalyco/browse v0.4.0` is installed at `~/.local/bin/browse` (instructions in [docs/installation.md](docs/installation.md)), then run:
+### Windows 11 (`ARM64` & `x64`)
+
+```powershell
+# Precompiled binaries + pinned anomalyco/browse v0.4.0 + Agent Skills (no Rust, C compiler, or npm required)
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/Alpizar28/tabrele/v0.1.0-rc.2/scripts/install.ps1 -OutFile install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Release v0.1.0-rc.2 -InstallBrowse -InstallSkills -AddToPath
+```
+
+On Linux, make sure pinned upstream `anomalyco/browse v0.4.0` is installed at `~/.local/bin/browse` (instructions in [docs/installation.md](docs/installation.md)). Then run:
 
 ```bash
 tabrele doctor
 tabrele setup
 ```
 
-Test everything locally anytime with zero browser risk using the synthetic demo:
+Test everything locally anytime with zero browser risk using the synthetic demo (Linux) or Windows sandbox check:
 
 ```bash
 ./scripts/demo-synthetic.sh
 ```
 
-Update safely (`./scripts/update.sh`) or uninstall cleanly (`./scripts/uninstall.sh`). See [docs/quickstart.md](docs/quickstart.md) and [docs/installation.md](docs/installation.md).
+Update safely (`./scripts/update.sh` / `.\scripts\update.ps1`) or uninstall cleanly (`./scripts/uninstall.sh` / `.\scripts\uninstall.ps1`). See [docs/quickstart.md](docs/quickstart.md) and [docs/installation.md](docs/installation.md).
 
 ---
 
-## Features & Capability Status (`v0.1.0-rc.1`)
+## Features & Capability Status (`v0.1.0-rc.2`)
 
 | Capability | Status | Details |
 |---|---|---|
-| **M1:** Live `BrowseAdapter` + `BrowseRelaySupervisor` | **Implemented** | Authenticated local HTTP (`127.0.0.1:19989`), isolated TabRele XDG relay sandbox, automatic startup/shutdown, cancel-safe HTTP drops with post-cancel reconciliation barrier, backoff+jitter reconnection, preferred-profile auto-restore, and strict no-silent-switch. |
+| **M1:** Live `BrowseAdapter` + `BrowseRelaySupervisor` | **Implemented** | Authenticated local HTTP (`127.0.0.1:19989`), isolated TabRele relay sandbox (`0700` / user-only NTFS ACL), automatic startup/shutdown, cancel-safe HTTP drops with post-cancel reconciliation barrier, backoff+jitter reconnection, preferred-profile auto-restore, and strict no-silent-switch. |
 | **M1:** Persistent Profile Registry & Deterministic Routing | **Implemented** | Stable profile IDs, customizable aliases (`add`/`rename`/`remove`/`revoke`), domain-to-profile routing, diacritic-aware NL resolution with ambiguity detection, and safe 1:1 browser auto-linking. |
 | **M2:** Tab Manager, Leases, Orphan Pruning & Quotas | **Implemented** | Daemon-enforced limits (`3/agent`, `3/session`, `6/profile`, `10/global`, `900s` idle TTL), RAII `PendingOpGuard` conflict barrier across timeouts, active-form `form_dirty` + SPA reset, 2-tick debounced stale lease pruning, CLI-restricted orphan tab cleanup, and strict `UserPersonal`/`UserLent` safety. |
 | **M3:** Compact 12-Tool MCP Server (`tabrele-mcp`) | **Implemented** | `rmcp` stdio server with 12 strict-schema tools (`9,185 B`), compound `inspect=true` on `tabrele_open` and `tabrele_act`, structured error hints, optional explicit `force` close, and 3-strike retry-loop guard. |
-| **M3:** Full CLI, Interactive Setup, Updater & Installers | **Implemented** | `tabrele` CLI (`init`, `setup` with Chrome `Local State` discovery & recovery menu, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions`, opt-in `mcp-configure` for OpenCode/Codex/Claude Code/Cursor) + `scripts/install.sh`, `scripts/update.sh`, `scripts/uninstall.sh`. |
-| **M4:** Local IPC Security, Policies & Auditing | **Implemented** | `0600` Unix socket + Linux `SO_PEERCRED` UID check + `0600` Bearer token, `http(s)`-only URLs, `allow`/`read-only`/`confirm`/`deny` policies, rate limiting, rotating redacted logs, untrusted web content wrappers, and ADR-0004 relay isolation. |
-| **Live Quad-Profile Real Chrome Stress & Benchmarks** | **Verified (4 profiles)** | Verified across 4 simultaneous real Chrome profiles (`100` navigations / `200` MCP calls, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) + real `tiktoken` (`o200k_base` / `cl100k_base`) benchmarks ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
-| **M5:** Public GitHub Release Artifacts (`v0.1.0-rc.1`) | **Published Prerelease** | Experimental Linux `x86_64` tarball + `SHA256SUMS` prerelease (`v0.1.0-rc.1`) via `.github/workflows/release.yml`; `v0.1.0` stable awaits broader multi-user soak. |
+| **M3:** Full CLI, Interactive Setup, Updater & Installers | **Implemented** | `tabrele` CLI (`init`, `setup` with Chrome `Local State` discovery & recovery menu, `status`, `doctor`, `profiles`, `tabs`, `sessions`, `service`, `logs`, `completions` incl. PowerShell, opt-in `mcp-configure` for OpenCode/Codex/Claude Code/Cursor) + `scripts/install.sh`, `update.sh`, `uninstall.sh` (Linux) and `scripts/install.ps1`, `update.ps1`, `uninstall.ps1` (Windows). |
+| **M4:** Local IPC Security, Policies & Auditing | **Implemented** | Linux: `0600` Unix socket + `SO_PEERCRED` UID check + `0600` Bearer token. Windows: local Named Pipes (`first_pipe_instance`, `reject_remote_clients`, owner-only SDDL DACL `D:P(A;;GA;;;<SID>)`) + user-only NTFS ACLs + Bearer token. `http(s)`-only URLs, `allow`/`read-only`/`confirm`/`deny` policies, rate limiting, rotating redacted logs, untrusted web content wrappers, and ADR-0004 relay isolation. |
+| **Live Quad-Profile Real Chrome Stress & Benchmarks** | **Verified (Linux, 4 profiles)** | Verified on Ubuntu 24.04 across 4 simultaneous real Chrome profiles (`100` navigations / `200` MCP calls, `92.0%` reuse, `0` failures, `657.2 ms` daemon restart recovery) + real `tiktoken` (`o200k_base` / `cl100k_base`) benchmarks ([benchmarks/RESULTS.md](benchmarks/RESULTS.md)). |
+| **M5/M6:** Multi-Platform Release Artifacts (`v0.1.0-rc.2`) | **In Preparation** | Linux `x86_64` (`.tar.gz`), Windows `x64` (`.zip`), and Windows `ARM64` (`.zip`) with unified `SHA256SUMS` via `.github/workflows/release.yml`; `v0.1.0` stable awaits broader multi-user soak. |
 
 ---
 
 ## Compatibility
 
-| Platform / Client | Support Status (`v0.1.0-rc.1`) | Notes |
+| Platform / Client | Support Status (`v0.1.0-rc.2`) | Notes |
 |---|---|---|
-| **Ubuntu / Linux `x86_64`** | **Primary supported target** | Verified on Ubuntu 24.04 with `systemd --user` and Google Chrome desktop. |
-| **Google Chrome / Chromium + `anomalyco/browse v0.4.0`** | **Supported** | Pinned upstream relay commit `196ff200874e`; note Ubuntu's `/usr/bin/browse` (`xdg-open`) is ignored cleanly. |
-| **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Automatic `tabrele setup mcp` with timestamped `.bak` backups + global `SKILL.md` installation. |
-| **macOS / Windows** | **Planned (M6 — Issue #13)** | Core crate compiles generically, while IPC peer-cred & `systemd --user` automation currently target Linux. |
+| **Ubuntu / Linux `x86_64`** | **Primary supported target** | Verified on Ubuntu 24.04 with `systemd --user`, Google Chrome desktop (4 paired profiles), and full CI. |
+| **Windows 11 `ARM64`** | **Supported (Experimental RC.2)** | Verified on physical Windows 11 ARM64 (`tabreled`, `tabrele`, `tabrele-mcp` native ARM64, Named Pipes + SDDL DACL, Task Scheduler `<LogonTrigger>`, Chrome `Local State` discovery, OpenCode v2.4.3 MCP). Upstream `anomalyco/browse v0.4.0` (`browse.exe`) runs via x64 Prism emulation. |
+| **Windows 10/11 `x64`** | **Supported (Experimental RC.2)** | Native Windows `x64` builds & tests verified in GitHub Actions `windows-latest` CI and Prism x64 runtime smoke tests. |
+| **Google Chrome / Chromium + `anomalyco/browse v0.4.0`** | **Supported** | Pinned upstream relay commit `196ff200874e`; Ubuntu's `/usr/bin/browse` (`xdg-open`) is ignored cleanly; Windows uses `@opencode/browse-windows-x64@0.4.0`. |
+| **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Automatic `tabrele mcp-configure` with timestamped `.bak` backups + global `SKILL.md` installation. |
+| **macOS (`arm64` / `x64`)** | **Evaluated — Not yet supported (Issue #13)** | Core crates and Unix socket transport are portable (`@opencode/browse-darwin-*@0.4.0` exists), but `launchd` service management, `/Applications/Google Chrome.app` discovery, `LOCAL_PEERCRED` peer checks, and real macOS verification are still pending. |
 
 ---
 
@@ -109,9 +121,9 @@ Update safely (`./scripts/update.sh`) or uninstall cleanly (`./scripts/uninstall
 ```mermaid
 flowchart LR
     Agents["OpenCode • Codex • Claude Code • Cursor"] --> MCP["tabrele-mcp (12 compact tools, rmcp)"]
-    User["Developer CLI (tabrele)"] --> UDS["Unix Socket (0600 + SO_PEERCRED + Bearer)"]
-    MCP --> UDS
-    UDS --> Daemon["tabreled (systemd --user)"]
+    User["Developer CLI (tabrele)"] --> IPC["Local IPC (Linux UDS 0600+SO_PEERCRED / Windows Named Pipe SDDL DACL + Bearer)"]
+    MCP --> IPC
+    IPC --> Daemon["tabreled (systemd --user / Windows Task Scheduler)"]
     Daemon --> Core["tabrele-core\nProfiles • Routing • Leases & Quotas • Security"]
     Core --> SQLite[("SQLite WAL (bundled)")]
     Daemon --> Adapter["BrowserAdapter Trait"]
@@ -144,16 +156,16 @@ Measured directly on Ubuntu 24.04 `x86_64` (`rustc 1.100.1`) with **`tiktoken` (
 
 ---
 
-## Known Limitations (`v0.1.0-rc.1`)
+## Known Limitations (`v0.1.0-rc.2`)
 
-- **Upstream dependency:** Live Chrome mode requires `anomalyco/browse v0.4.0` installed locally (`~/.local/bin/browse`) and the Browse Chrome Web Store extension installed once per Chrome profile.
-- **Same-origin / single-user trust model:** Per [ADR-0004](docs/adr/0004-relay-isolation-and-ipc-security.md), TabRele isolates its relay inside `0700` XDG directories, but any process running under the *same OS user* can bypass TabRele if it reads the relay token directly.
-- **Experimental RC scope:** Built for single-workstation Linux `x86_64` (`Ubuntu` + `systemd --user`) using local loopback fixtures for stress/benchmarks; macOS and Windows support are tracked under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) for M6.
+- **Upstream dependency:** Live Chrome mode requires `anomalyco/browse v0.4.0` installed locally (`~/.local/bin/browse` on Linux or `%LOCALAPPDATA%\tabrele\bin\browse.exe` on Windows, installed automatically via `install.ps1 -InstallBrowse`) and the Browse Chrome Web Store extension installed once per Chrome profile. On Windows ARM64, upstream `browse.exe` is an x64 binary running via Prism emulation.
+- **Same-origin / single-user trust model:** Per [ADR-0004](docs/adr/0004-relay-isolation-and-ipc-security.md), TabRele isolates its relay inside `0700` XDG directories (Linux) or owner-only NTFS ACLs (Windows), but any process running under the *same OS user* can bypass TabRele if it reads the relay token directly.
+- **Experimental RC scope:** Linux `x86_64` has completed 4-profile live Chrome stress & benchmarks; Windows `ARM64`/`x64` support is introduced in `v0.1.0-rc.2` (pending multi-profile live Chrome soak and physical reboot verification); macOS remains evaluated-only under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) until verified on real macOS hardware.
 
 ---
 
 ## Roadmap, Contributing & License
 
-- **Roadmap:** `M0`–`M4` complete, `M5` at Release Candidate `v0.1.0-rc.1`, `M6` multi-OS & community expansion ([ROADMAP.md](ROADMAP.md) & [CHANGELOG.md](CHANGELOG.md)).
+- **Roadmap:** `M0`–`M4` complete, `M5` at Release Candidate `v0.1.0-rc.2` (Linux `x86_64` + Windows `x64`/`ARM64`), `M6` macOS & additional browser adapters ([ROADMAP.md](ROADMAP.md) & [CHANGELOG.md](CHANGELOG.md)).
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (disclosure guidelines).
 - **License & Attribution:** [MIT](LICENSE). Upstream attribution in [NOTICE](NOTICE) acknowledging [`anomalyco/browse`](https://github.com/anomalyco/browse) (MIT License).

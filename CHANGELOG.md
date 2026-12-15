@@ -5,7 +5,25 @@ All notable changes to TabRele will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.1.0-rc.1] - Unreleased Release Candidate
+## [0.1.0-rc.2] - Unreleased Release Candidate
+
+### Added (Native Windows ARM64 & x64 Support + Multi-Platform Release Tooling)
+
+- **Windows Native Control Plane & Hardened Local IPC (`tabrele-core`, `tabrele-daemon`):**
+  - Implemented native Windows Named Pipe IPC (`\\.\pipe\tabrele-<hash>`) with `first_pipe_instance(true)`, `reject_remote_clients(true)`, explicit kernel-level owner-only SDDL DACL (`D:P(A;;GA;;;<SID>)`), client-side validation rejecting remote UNC or non-TabRele pipes, and `ERROR_PIPE_BUSY` backoff retries while preserving Linux Unix Domain Socket + `SO_PEERCRED` unchanged.
+  - Added authenticated `daemon.shutdown` IPC command for clean cross-platform daemon + supervised relay shutdown without orphaned processes.
+  - Implemented `restrict_path_permissions` applying `0700`/`0600` on Unix and owner-only NTFS ACLs (`icacls /inheritance:r`) on Windows across `daemon-token`, `tabreled.sock`, `state.db`, logs, `browse-relay`, and Task Scheduler XML, resolving all Windows system binaries strictly from `%SystemRoot%\System32`.
+  - Added Windows default user paths (`%APPDATA%\tabrele\tabrele.toml`, `%LOCALAPPDATA%\tabrele\`, `%LOCALAPPDATA%\tabrele\bin`) while honoring explicit `XDG_*` overrides, plus Windows RSS telemetry (`daemon_rss_kb`).
+- **Windows Service Lifecycle, Chrome Discovery & CLI (`tabrele-cli`, `tabrele-browser-adapters`):**
+  - Implemented non-admin Windows Task Scheduler service management (`TabReleDaemon`, `<LogonTrigger>`, `<LogonType>InteractiveToken</LogonType>`, `<RunLevel>LeastPrivilege</RunLevel>`, `<RestartOnFailure>`, `ExecutionTimeLimit=PT0S`, `Hidden=true`) with PID+image (`tabreled.exe`) verification before fallback termination to prevent PID-reuse hazards.
+  - Added read-only Windows Chrome/Chromium `Local State` profile discovery (`%LOCALAPPDATA%\Google\Chrome\User Data`), Chrome binary/version detection, silent (`CREATE_NO_WINDOW`) `browse.exe v0.4.0` relay supervision, Windows Codex TOML backslash escaping, `tasklist`-based orphan process detection in `tabrele doctor`, and PowerShell shell completions (`tabrele completions powershell`).
+- **Zero-Compiler Windows Installers, Multi-Platform CI & Release Workflow (`scripts/`, `.github/workflows/`):**
+  - Added `scripts/install.ps1` (`-Release <tag>`, `-Archive <zip> -Sha256 <hex>`, `-FromSource`, zero-npm SHA-256-verified `-InstallBrowse` for `browse.exe v0.4.0`, atomic `.old` replacement for locked executables, `-InstallSkills`, `-AddToPath`), `scripts/update.ps1`, `scripts/uninstall.ps1`, `scripts/package-release.ps1`, and sandbox lifecycle test `scripts/test-install-uninstall.ps1`.
+  - Extended `.github/workflows/ci.yml` with native Windows `x64` (`windows-latest`) clippy/tests/installer sandbox and Windows `ARM64` cross-compilation while keeping all Linux `ubuntu-24.04` checks intact and tightening privacy/hygiene auditing for Windows paths and SIDs.
+  - Extended `.github/workflows/release.yml` to build and verify `Linux x86_64` (`.tar.gz`), `Windows x64` (`.zip`), and `Windows ARM64` (`.zip`) archives with a unified verified `SHA256SUMS`.
+  - Documented macOS portability evaluation (explicitly unverified / not yet declared supported pending `launchd`, `LOCAL_PEERCRED`, and real macOS validation).
+
+## [0.1.0-rc.1] - Experimental Release Candidate
 
 ### Added & Fixed (Hardening & Release Candidate)
 

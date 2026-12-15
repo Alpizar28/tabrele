@@ -28,6 +28,7 @@ pub fn ensure_auth_token(token_path: &Path) -> anyhow::Result<String> {
     }
 
     if token_path.exists() {
+        let _ = restrict_path_permissions(token_path, false);
         let existing = std::fs::read_to_string(token_path)
             .with_context(|| format!("failed to read token {}", token_path.display()))?;
         let trimmed = existing.trim().to_string();
@@ -181,6 +182,72 @@ async fn serve_unix_impl<A: BrowserAdapter + 'static>(
 }
 
 #[cfg(windows)]
+fn create_owner_only_named_pipe(
+    pipe_name: &str,
+    first_instance: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    use tabrele_core::current_user_sid;
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+    struct OwnedSecDesc(*mut c_void);
+    impl Drop for OwnedSecDesc {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first_instance)
+        .reject_remote_clients(true);
+
+    if let Some(sid) = current_user_sid() {
+        // Protected DACL granting Generic All strictly to the current OS user SID (no Everyone/Users/inherited ACEs).
+        let sddl = format!("D:P(A;;GA;;;{sid})");
+        let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd_ptr: *mut c_void = ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd_ptr,
+                ptr::null_mut(),
+            )
+        };
+        if ok != 0 && !sd_ptr.is_null() {
+            let _sd_guard = OwnedSecDesc(sd_ptr);
+            let mut sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd_ptr,
+                bInheritHandle: 0,
+            };
+            return unsafe {
+                opts.create_with_security_attributes_raw(
+                    pipe_name,
+                    (&mut sa as *mut SECURITY_ATTRIBUTES).cast::<c_void>(),
+                )
+            };
+        }
+        warn!(
+            "failed to build owner-only SDDL security descriptor for named pipe; falling back to default process DACL"
+        );
+    }
+
+    opts.create(pipe_name)
+}
+
+#[cfg(windows)]
 async fn serve_windows_named_pipe<A: BrowserAdapter + 'static>(
     socket_path: &Path,
     expected_token: String,
@@ -190,19 +257,14 @@ async fn serve_windows_named_pipe<A: BrowserAdapter + 'static>(
     shutdown_tx: Option<watch::Sender<bool>>,
 ) -> anyhow::Result<()> {
     use tabrele_core::windows_pipe_name_for_path;
-    use tokio::net::windows::named_pipe::ServerOptions;
 
     let pipe_name = windows_pipe_name_for_path(socket_path);
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&pipe_name)
-        .with_context(|| {
-            format!(
-                "failed to create local Windows named pipe {pipe_name} for {}",
-                socket_path.display()
-            )
-        })?;
+    let mut server = create_owner_only_named_pipe(&pipe_name, true).with_context(|| {
+        format!(
+            "failed to create local Windows named pipe {pipe_name} for {}",
+            socket_path.display()
+        )
+    })?;
 
     // Write local endpoint descriptor with user-only NTFS ACL so CLI/MCP and tests can discover it.
     let descriptor = format!("pipe={pipe_name}\npid={}\n", std::process::id());
@@ -226,10 +288,7 @@ async fn serve_windows_named_pipe<A: BrowserAdapter + 'static>(
                 match connected {
                     Ok(()) => {
                         let connected_stream = server;
-                        server = match ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .create(&pipe_name)
-                        {
+                        server = match create_owner_only_named_pipe(&pipe_name, false) {
                             Ok(next) => next,
                             Err(err) => {
                                 error!(error = %err, pipe = %pipe_name, "failed to create next named pipe instance");

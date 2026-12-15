@@ -204,23 +204,82 @@ pub fn windows_pipe_name_for_path(socket_path: &Path) -> String {
     format!(r"\\.\pipe\tabrele-{hash:016x}-{}", normalized.len())
 }
 
-/// Reads the Windows Named Pipe address from a TabRele IPC descriptor file (or returns the path directly if already a pipe).
+/// Reads the Windows Named Pipe address from a TabRele IPC descriptor file (or returns the path directly if already a local TabRele pipe).
+/// Rejects remote UNC pipe paths and arbitrary non-TabRele named pipes to prevent pipe redirection attacks.
 #[cfg(windows)]
 pub fn read_windows_pipe_name(socket_path: &Path) -> Option<String> {
     let raw_str = socket_path.to_string_lossy();
-    if raw_str.starts_with(r"\\.\pipe\") {
+    if is_valid_local_tabrele_pipe(&raw_str) {
         return Some(raw_str.into_owned());
     }
     let content = std::fs::read_to_string(socket_path).ok()?;
     for line in content.lines() {
         if let Some(pipe) = line.strip_prefix("pipe=") {
             let trimmed = pipe.trim();
-            if !trimmed.is_empty() {
+            if is_valid_local_tabrele_pipe(trimmed) {
                 return Some(trimmed.to_string());
             }
         }
     }
     None
+}
+
+#[cfg(windows)]
+fn is_valid_local_tabrele_pipe(pipe: &str) -> bool {
+    pipe.starts_with(r"\\.\pipe\tabrele-")
+        && !pipe.contains("..")
+        && pipe
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'\\' | b'.' | b'-' | b'_'))
+}
+
+/// Resolves a trusted Windows system binary from `%SystemRoot%\System32` to avoid PATH/CWD hijacking.
+#[cfg(windows)]
+pub fn system32_exe(exe_name: &str) -> PathBuf {
+    let root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".to_string());
+    let candidate = PathBuf::from(root).join("System32").join(exe_name);
+    if candidate.is_file() {
+        candidate
+    } else {
+        PathBuf::from(exe_name)
+    }
+}
+
+/// Returns the cached Windows Security Identifier (SID, e.g. `S-1-5-21-...`) of the current OS user.
+#[cfg(windows)]
+pub fn current_user_sid() -> Option<&'static str> {
+    use std::os::windows::process::CommandExt;
+    use std::sync::OnceLock;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static CURRENT_SID: OnceLock<Option<String>> = OnceLock::new();
+
+    CURRENT_SID
+        .get_or_init(|| {
+            let out = std::process::Command::new(system32_exe("whoami.exe"))
+                .args(["/user", "/fo", "csv", "/nh"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = text.lines().next()?.trim();
+            let sid_part = line.rsplit(',').next()?.trim().trim_matches('"');
+            if sid_part.starts_with("S-1-")
+                && sid_part
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'S' | b'-'))
+            {
+                Some(sid_part.to_string())
+            } else {
+                None
+            }
+        })
+        .as_deref()
 }
 
 /// Returns the user's home directory across Unix (`HOME`) and Windows (`HOME`, `USERPROFILE`, `HOMEDRIVE`+`HOMEPATH`).
@@ -287,31 +346,9 @@ pub fn restrict_path_permissions(path: &Path, is_dir: bool) -> std::io::Result<(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use std::sync::OnceLock;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        static CURRENT_SID: OnceLock<Option<String>> = OnceLock::new();
-
-        let sid = CURRENT_SID.get_or_init(|| {
-            let out = std::process::Command::new("whoami")
-                .args(["/user", "/fo", "csv", "/nh"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let text = String::from_utf8_lossy(&out.stdout);
-            let line = text.lines().next()?.trim();
-            let sid_part = line.rsplit(',').next()?.trim().trim_matches('"');
-            if sid_part.starts_with("S-1-") {
-                Some(sid_part.to_string())
-            } else {
-                None
-            }
-        });
-
-        let Some(sid) = sid.as_deref() else {
+        let Some(sid) = current_user_sid() else {
             return Ok(());
         };
         let grant = if is_dir {
@@ -319,7 +356,7 @@ pub fn restrict_path_permissions(path: &Path, is_dir: bool) -> std::io::Result<(
         } else {
             format!("*{sid}:(F)")
         };
-        let status = std::process::Command::new("icacls")
+        let status = std::process::Command::new(system32_exe("icacls.exe"))
             .arg(path)
             .args(["/inheritance:r", "/grant:r", &grant, "/Q"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -351,26 +388,38 @@ pub fn is_ipc_endpoint_active(socket_path: &Path) -> bool {
             && let Some(pid_line) = content.lines().find(|l| l.starts_with("pid="))
             && let Ok(pid) = pid_line.trim_start_matches("pid=").trim().parse::<u32>()
         {
-            return is_windows_pid_alive(pid);
+            return is_windows_process_alive(pid, None);
         }
         true
     }
 }
 
+/// Checks whether a Windows process with `pid` is alive, optionally requiring an exact image name (e.g. `tabreled.exe`)
+/// to guard against PID reuse races before signaling or terminating.
 #[cfg(windows)]
-fn is_windows_pid_alive(pid: u32) -> bool {
+pub fn is_windows_process_alive(pid: u32, expected_image: Option<&str>) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(out) = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return true;
+    let mut cmd = std::process::Command::new(system32_exe("tasklist.exe"));
+    cmd.args(["/FI", &format!("PID eq {pid}")]);
+    if let Some(img) = expected_image {
+        cmd.args(["/FI", &format!("IMAGENAME eq {img}")]);
+    }
+    cmd.args(["/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW);
+    let Ok(out) = cmd.output() else {
+        return false;
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let pid_token = format!("\"{pid}\"");
-    text.lines().any(|line| line.contains(&pid_token))
+    let expected_prefix = expected_image.map(|img| format!("\"{}\"", img.to_ascii_lowercase()));
+    text.lines().any(|line| {
+        let has_pid = line.contains(&pid_token);
+        let has_img = expected_prefix
+            .as_deref()
+            .is_none_or(|p| line.trim_start().to_ascii_lowercase().starts_with(p));
+        has_pid && has_img
+    })
 }
 
 /// Config path: `$XDG_CONFIG_HOME/tabrele/tabrele.toml` (`%APPDATA%\tabrele\tabrele.toml` on Windows, `~/.config/tabrele/tabrele.toml` on Unix).
@@ -499,6 +548,28 @@ mod tests {
         let n2 = windows_pipe_name_for_path(&p2);
         assert_eq!(n1, n2);
         assert!(n1.starts_with(r"\\.\pipe\tabrele-"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_remote_or_foreign_windows_pipe_names() {
+        let tmp =
+            std::env::temp_dir().join(format!("tabrele-pipe-sec-{}.sock", std::process::id()));
+        std::fs::write(&tmp, "pipe=\\\\evil-host\\pipe\\tabrele-123\n").unwrap();
+        assert!(read_windows_pipe_name(&tmp).is_none());
+
+        std::fs::write(&tmp, "pipe=\\\\.\\pipe\\unrelated-service\n").unwrap();
+        assert!(read_windows_pipe_name(&tmp).is_none());
+
+        std::fs::write(&tmp, "pipe=\\\\.\\pipe\\tabrele-0123456789abcdef-42\n").unwrap();
+        assert_eq!(
+            read_windows_pipe_name(&tmp).as_deref(),
+            Some(r"\\.\pipe\tabrele-0123456789abcdef-42")
+        );
+        let _ = std::fs::remove_file(&tmp);
+
+        assert!(current_user_sid().is_some_and(|s| s.starts_with("S-1-")));
+        assert!(system32_exe("icacls.exe").is_file());
     }
 
     #[test]

@@ -19,7 +19,10 @@ pub use ipc::{
     default_token_path, is_ipc_endpoint_active, restrict_path_permissions, user_home_dir,
 };
 #[cfg(windows)]
-pub use ipc::{read_windows_pipe_name, windows_pipe_name_for_path};
+pub use ipc::{
+    current_user_sid, is_windows_process_alive, read_windows_pipe_name, system32_exe,
+    windows_pipe_name_for_path,
+};
 pub use profile::{
     BackoffPolicy, ConnectionState, ProfileAlias, ProfileMatch, ProfilePolicy, ProfileRecord,
     ProfileRegistry, ProfileResolutionOutcome, ProfileSpec, fold_diacritics,

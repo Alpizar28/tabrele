@@ -32,10 +32,12 @@
 - [x] Untrusted web-content boundary markers, ADR-0004 anti-bypass isolation, cancel-safe `PendingOpGuard`, underlying HTTP timeout cancellation test, stale lease pruning, and orphan tab/process detection.
 - [x] Reproducible Criterion microbenchmarks, real-page benchmarks, and animated synthetic terminal demo (`assets/demo.gif`).
 
-## M5 — v0.1.0 Public Release (Release Candidate `v0.1.0-rc.1` Prepared)
-- [x] Prepared `v0.1.0-rc.1` workspace version, `SHA256SUMS` tarball dry-run verification, one-command `install.sh` / `update.sh`, and automated pre-release workflow.
-- [ ] Complete live quad-profile Chrome GUI extension validation with user profiles and publish `v0.1.0` after sign-off.
+## M5 — v0.1.0 Public Release (`v0.1.0-rc.2` Prepared)
+- [x] Published `v0.1.0-rc.1` Linux `x86_64` prerelease with `SHA256SUMS`, one-command `install.sh` / `update.sh`, and automated release workflow.
+- [x] Prepared `v0.1.0-rc.2` multi-platform release workflow (`Linux x64`, `Windows x64`, `Windows ARM64`), unified `SHA256SUMS`, zero-compiler `install.ps1` / `update.ps1` / `uninstall.ps1`, and native Windows x64 + ARM64 CI.
+- [ ] Complete live paired Chrome GUI validation & post-reboot soak on Windows and publish `v0.1.0` stable after sign-off.
 
 ## M6 — Multi-Platform Expansion & Community
-- [ ] Evaluate macOS (`launchd`) and Windows support.
+- [x] Native Windows 10/11 (`ARM64` & `x64`) control plane (Named Pipes with owner-only SDDL DACL, NTFS user ACLs, Task Scheduler `<LogonTrigger>`, `anomalyco/browse v0.4.0` supervision, PowerShell installers & completions) preserving full Linux compatibility.
+- [ ] macOS support (`launchd`, `LOCAL_PEERCRED` peer UID verification, `/Applications/Google Chrome.app` lookup, real macOS hardware/CI verification — evaluated, not yet declared supported).
 - [ ] Evaluate additional backend adapters (guarded CDP bridge, direct CDP, Firefox WebDriver BiDi).

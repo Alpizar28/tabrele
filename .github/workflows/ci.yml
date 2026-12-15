@@ -11,7 +11,7 @@ env:
 
 jobs:
   rust-quality-and-tests:
-    name: Rust fmt, clippy, test, bench check, and smoke checks
+    name: Linux x86_64 fmt, clippy, test, bench check, and smoke checks
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -46,12 +46,63 @@ jobs:
           ./scripts/test-install-uninstall.sh
           ./scripts/demo-synthetic.sh
 
+  windows-x64-quality-and-tests:
+    name: Windows x64 clippy, native tests, and installer sandbox
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64
+
+      - name: Run Clippy (Windows x64)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace tests (Windows x64 native)
+        run: cargo test --workspace
+
+      - name: Smoke test CLI, daemon, MCP, and PowerShell installer sandbox
+        shell: pwsh
+        run: |
+          cargo run -p tabrele-cli -- --version
+          cargo run -p tabrele-cli -- doctor --json
+          cargo run -p tabrele-cli -- config validate examples/tabrele.example.toml
+          cargo run -p tabrele-cli -- completions powershell | Out-Null
+          cargo run -p tabrele-daemon -- --check-config examples/tabrele.example.toml
+          cargo run -p tabrele-mcp -- --check
+          .\scripts\test-install-uninstall.ps1
+
+  windows-arm64-cross-build:
+    name: Windows ARM64 cross-compile verification
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain + ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-arm64
+
+      - name: Cross-compile release binaries for Windows ARM64
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc -p tabrele-cli -p tabrele-daemon -p tabrele-mcp
+
   privacy-and-hygiene-audit:
     name: Repository hygiene check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify no personal home paths or private tokens committed
+      - name: Verify no personal home paths, SIDs, or private tokens committed
         run: |
-          ! git grep -nE '(/home/[a-zA-Z0-9_-]+|gho_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,})' -- ':!.github/workflows/ci.yml'
+          ! git grep -nP '(/home/[a-zA-Z0-9_-]+|C:\\Users\\(?!Test\\|<user>)[a-zA-Z0-9._-]+|S-1-5-21-[0-9-]+|gho_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,})' -- ':!.github/workflows/ci.yml'
