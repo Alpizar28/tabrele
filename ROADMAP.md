@@ -32,10 +32,10 @@
 - [x] Untrusted web-content boundary markers, ADR-0004 anti-bypass isolation, cancel-safe `PendingOpGuard`, underlying HTTP timeout cancellation test, stale lease pruning, and orphan tab/process detection.
 - [x] Reproducible Criterion microbenchmarks, real-page benchmarks, and animated synthetic terminal demo (`assets/demo.gif`).
 
-## M5 — v0.1.0 Public Release (`v0.1.0-rc.2` Prepared)
+## M5 — v0.1.0 Public Release (`v0.1.0-rc.2` Experimental Prerelease)
 - [x] Published `v0.1.0-rc.1` Linux `x86_64` prerelease with `SHA256SUMS`, one-command `install.sh` / `update.sh`, and automated release workflow.
-- [x] Prepared `v0.1.0-rc.2` multi-platform release workflow (`Linux x64`, `Windows x64`, `Windows ARM64`), unified `SHA256SUMS`, zero-compiler `install.ps1` / `update.ps1` / `uninstall.ps1`, and native Windows x64 + ARM64 CI.
-- [ ] Complete live paired Chrome GUI validation & post-reboot soak on Windows and publish `v0.1.0` stable after sign-off.
+- [x] Prepared `v0.1.0-rc.2` multi-platform release workflow (`Linux x64`, `Windows x64`, `Windows ARM64`), unified `SHA256SUMS`, zero-compiler `install.ps1` / `update.ps1` / `uninstall.ps1`, native Windows x64 + ARM64 CI, and live paired Chrome + OpenCode validation on Windows 11 ARM64.
+- [ ] Complete post-reboot soak & multi-profile soak on Windows and publish `v0.1.0` stable after sign-off.
 
 ## M6 — Multi-Platform Expansion & Community
 - [x] Native Windows 10/11 (`ARM64` & `x64`) control plane (Named Pipes with owner-only SDDL DACL, NTFS user ACLs, Task Scheduler `<LogonTrigger>`, `anomalyco/browse v0.4.0` supervision, PowerShell installers & completions) preserving full Linux compatibility.

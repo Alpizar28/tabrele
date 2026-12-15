@@ -108,8 +108,8 @@ Update safely (`./scripts/update.sh` / `.\scripts\update.ps1`) or uninstall clea
 | Platform / Client | Support Status (`v0.1.0-rc.2`) | Notes |
 |---|---|---|
 | **Ubuntu / Linux `x86_64`** | **Primary supported target** | Verified on Ubuntu 24.04 with `systemd --user`, Google Chrome desktop (4 paired profiles), and full CI. |
-| **Windows 11 `ARM64`** | **Supported (Experimental RC.2)** | Verified on physical Windows 11 ARM64 (`tabreled`, `tabrele`, `tabrele-mcp` native ARM64, Named Pipes + SDDL DACL, Task Scheduler `<LogonTrigger>`, Chrome `Local State` discovery, OpenCode v2.4.3 MCP). Upstream `anomalyco/browse v0.4.0` (`browse.exe`) runs via x64 Prism emulation. |
-| **Windows 10/11 `x64`** | **Supported (Experimental RC.2)** | Native Windows `x64` builds & tests verified in GitHub Actions `windows-latest` CI and Prism x64 runtime smoke tests. |
+| **Windows 11 `ARM64`** | **Verified (Experimental RC.2)** | Verified end-to-end on physical Windows 11 ARM64 with real paired Google Chrome 159 + OpenCode v2.4.3 (live navigation, compound `inspect=true`, DOM click, tab reuse, concurrent multi-session isolation, `3/agent` quota recycling, cleanup, and `4.35 s` full daemon restart reconnect; `~8.8–12.6 MiB` RSS). Upstream `anomalyco/browse v0.4.0` (`browse.exe`) runs via Prism x64 emulation. |
+| **Windows 10/11 `x64`** | **Verified in CI (Experimental RC.2)** | Native Windows `x64` clippy, 45 workspace tests, and installer sandbox verified on GitHub Actions `windows-latest` + Prism x64 runtime verification. |
 | **Google Chrome / Chromium + `anomalyco/browse v0.4.0`** | **Supported** | Pinned upstream relay commit `196ff200874e`; Ubuntu's `/usr/bin/browse` (`xdg-open`) is ignored cleanly; Windows uses `@opencode/browse-windows-x64@0.4.0`. |
 | **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Automatic `tabrele mcp-configure` with timestamped `.bak` backups + global `SKILL.md` installation. |
 | **macOS (`arm64` / `x64`)** | **Evaluated — Not yet supported (Issue #13)** | Core crates and Unix socket transport are portable (`@opencode/browse-darwin-*@0.4.0` exists), but `launchd` service management, `/Applications/Google Chrome.app` discovery, `LOCAL_PEERCRED` peer checks, and real macOS verification are still pending. |
@@ -160,7 +160,7 @@ Measured directly on Ubuntu 24.04 `x86_64` (`rustc 1.100.1`) with **`tiktoken` (
 
 - **Upstream dependency:** Live Chrome mode requires `anomalyco/browse v0.4.0` installed locally (`~/.local/bin/browse` on Linux or `%LOCALAPPDATA%\tabrele\bin\browse.exe` on Windows, installed automatically via `install.ps1 -InstallBrowse`) and the Browse Chrome Web Store extension installed once per Chrome profile. On Windows ARM64, upstream `browse.exe` is an x64 binary running via Prism emulation.
 - **Same-origin / single-user trust model:** Per [ADR-0004](docs/adr/0004-relay-isolation-and-ipc-security.md), TabRele isolates its relay inside `0700` XDG directories (Linux) or owner-only NTFS ACLs (Windows), but any process running under the *same OS user* can bypass TabRele if it reads the relay token directly.
-- **Experimental RC scope:** Linux `x86_64` has completed 4-profile live Chrome stress & benchmarks; Windows `ARM64`/`x64` support is introduced in `v0.1.0-rc.2` (pending multi-profile live Chrome soak and physical reboot verification); macOS remains evaluated-only under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) until verified on real macOS hardware.
+- **Experimental RC scope:** Linux `x86_64` has completed 4-profile live Chrome stress & benchmarks; Windows `ARM64` has completed live paired Chrome + OpenCode E2E validation (`v0.1.0-rc.2` experimental prerelease, with physical Windows reboot & multi-profile Windows soak still in progress before `v0.1.0` stable); macOS remains evaluated-only under Issue [#13](https://github.com/Alpizar28/tabrele/issues/13) until verified on real macOS hardware.
 
 ---
 

@@ -5,9 +5,12 @@ All notable changes to TabRele will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [0.1.0-rc.2] - Unreleased Release Candidate
+## [0.1.0-rc.2] - Experimental Multi-Platform Release Candidate
 
 ### Added (Native Windows ARM64 & x64 Support + Multi-Platform Release Tooling)
+
+- **Live Windows 11 ARM64 + Real Chrome 159 + OpenCode v2.4.3 Verification:**
+  - Verified end-to-end live pairing (`auto-link`), navigation + compound `inspect=true`, DOM action (`click`), idle tab reuse (`reused: true`), concurrent 2-session isolation (`TAB_NOT_OWNED_BY_AGENT`), `deny` profile policy (`PROFILE_DENIED`), `3/agent` distinct-origin tab quota recycling, clean session teardown (`agent_tabs_open: 0`, `orphan_adapter_tabs: 0`), and live `tabrele service restart` auto-reconnection (`4.35 s`, `~8.8–12.6 MiB` RSS).
 
 - **Windows Native Control Plane & Hardened Local IPC (`tabrele-core`, `tabrele-daemon`):**
   - Implemented native Windows Named Pipe IPC (`\\.\pipe\tabrele-<hash>`) with `first_pipe_instance(true)`, `reject_remote_clients(true)`, explicit kernel-level owner-only SDDL DACL (`D:P(A;;GA;;;<SID>)`), client-side validation rejecting remote UNC or non-TabRele pipes, and `ERROR_PIPE_BUSY` backoff retries while preserving Linux Unix Domain Socket + `SO_PEERCRED` unchanged.
