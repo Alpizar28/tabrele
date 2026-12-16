@@ -111,7 +111,7 @@ tabrele setup
 3. Lets you pick profiles interactively (`1,2,4`, `1-3`, `all`), assign aliases, NL tags, and policies (`allow`/`read-only`/`confirm`/`deny`).
 4. Installs, enables, and starts the local background daemon service (`tabreled`).
 5. Opens the Chrome Web Store listing in selected profiles missing the extension (without restarting Chrome or closing existing tabs), runs isolated pairing (`127.0.0.1:19989`), and automatically links unique connected browser IDs—with a guided recovery menu (`[r]` retry, `[c]` pick from live browsers, `[o]` open store, `[s]` skip).
-6. Optionally registers `tabrele-mcp` in Codex (`[mcp_servers.tabrele]`), Claude Code (`~/.claude.json`), and Cursor (`~/.cursor/mcp.json`) with `.bak.<epoch>` backups and installs the global Agent Skill. For OpenCode, decline the RC.2 wizard's registration and add the entry directly under `mcp.tabrele` using the [OpenCode example](../examples/mcp/opencode.json), with the absolute path to your binary. The RC.2 configurator writes a nested `mcp.servers` entry that current OpenCode does not accept.
+6. Optionally registers `tabrele-mcp` in OpenCode v2 (`mcp.servers.tabrele`), Codex (`[mcp_servers.tabrele]`), Claude Code (`~/.claude.json`), and Cursor (`~/.cursor/mcp.json`) with `.bak.<epoch>` backups and installs the global Agent Skill. Prefer the client's native setup for non-default configurations. OpenCode v2 accepts `opencode mcp add tabrele -- "<absolute path to tabrele-mcp>" --agent-id opencode`, or the [OpenCode v2 example](../examples/mcp/opencode.json). OpenCode v1 requires the local entry directly under `mcp.tabrele`.
 
 ## Linking Additional Chrome Profiles (`--pair-only`)
 

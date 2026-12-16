@@ -1,8 +1,11 @@
 {
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "tabrele": {
-      "type": "local",
-      "command": ["tabrele-mcp", "--agent-id", "opencode"]
+    "servers": {
+      "tabrele": {
+        "type": "local",
+        "command": ["tabrele-mcp", "--agent-id", "opencode"]
+      }
     }
   }
 }
