@@ -1,10 +1,8 @@
 {
   "mcp": {
-    "servers": {
-      "tabrele": {
-        "type": "local",
-        "command": ["tabrele-mcp", "--agent-id", "opencode"]
-      }
+    "tabrele": {
+      "type": "local",
+      "command": ["tabrele-mcp", "--agent-id", "opencode"]
     }
   }
 }

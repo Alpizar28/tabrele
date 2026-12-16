@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="card-title card-description">
+  <title id="card-title">TabRele — Your Chrome profiles. One local MCP.</title>
+  <desc id="card-description">A coding agent routes through TabRele to a named Chrome profile. The Client route is selected while Work remains separate.</desc>
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#263038"/>
+    </pattern>
+  </defs>
+  <path fill="#111317" d="M0 0h1200v630H0z"/>
+  <path fill="#2DD4BF" d="M0 0h1200v6H0z"/>
+  <path d="M64 112H1136M64 533H1136M620 112V533" stroke="#343D46"/>
+  <path fill="#15191E" d="M621 113h515v419H621z"/>
+  <path fill="url(#grid)" opacity=".66" d="M621 113h515v419H621z"/>
+
+  <g transform="translate(63 43) scale(.41)">
+    <rect width="128" height="128" rx="16" fill="#161A20" stroke="#343D46" stroke-width="3"/>
+    <rect x="20" y="28" width="88" height="72" rx="6" stroke="#343D46" stroke-width="2.5" fill="#111317"/>
+    <path d="M22 44H106" stroke="#343D46" stroke-width="2"/>
+    <rect x="28" y="32" width="22" height="10" rx="2" fill="#14B8A6"/>
+    <rect x="54" y="32" width="22" height="10" rx="2" fill="#343D46"/>
+    <rect x="80" y="32" width="20" height="10" rx="2" fill="#343D46"/>
+    <path d="M51 70L78 61M51 74L78 83" stroke="#2DD4BF" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="44" cy="72" r="7" fill="#F8FAFC"/>
+    <circle cx="84" cy="60" r="6" fill="#2DD4BF"/>
+    <circle cx="84" cy="84" r="6" fill="#14B8A6"/>
+  </g>
+
+  <g font-family="IBM Plex Mono, monospace" font-size="17" font-weight="500" letter-spacing="1.4">
+    <text x="132" y="77" fill="#D0D8DF">LOCAL BROWSER CONTROL PLANE</text>
+    <text x="1136" y="77" text-anchor="end" fill="#A7B4C0">RUST / MIT</text>
+    <text x="65" y="173" fill="#2DD4BF">MCP / CHROME</text>
+  </g>
+  <g font-family="IBM Plex Sans, sans-serif">
+    <text x="57" y="295" fill="#F8FAFC" font-size="122" font-weight="700" letter-spacing="-5">TabRele</text>
+    <text x="65" y="367" fill="#EDF3F6" font-size="40" font-weight="500" letter-spacing="-.7">Your Chrome profiles.</text>
+    <text x="65" y="415" fill="#EDF3F6" font-size="40" font-weight="500" letter-spacing="-.7">One local MCP.</text>
+  </g>
+  <text x="65" y="483" fill="#A7B4C0" font-family="IBM Plex Mono, monospace" font-size="18">Existing sessions  /  Named routing</text>
+
+  <g font-family="IBM Plex Mono, monospace">
+    <text x="653" y="160" fill="#A7B4C0" font-size="16" letter-spacing="1.3">PROFILE ROUTING</text>
+    <path d="M817 315H875V250H942" fill="none" stroke="#2DD4BF" stroke-width="3"/>
+    <path d="M875 315V400H942" fill="none" stroke="#728091" stroke-width="2" stroke-dasharray="5 6"/>
+    <circle cx="875" cy="315" r="6" fill="#111317" stroke="#2DD4BF" stroke-width="2"/>
+
+    <rect x="653" y="271" width="164" height="89" rx="3" fill="#111317" stroke="#5C6976"/>
+    <text x="671" y="300" font-size="14" fill="#A7B4C0">LOCAL STDIO</text>
+    <text x="671" y="333" font-size="17" fill="#EDF3F6">Coding agent</text>
+
+    <rect x="943" y="197" width="160" height="104" rx="3" fill="#142324" stroke="#2DD4BF"/>
+    <path d="M943 226H1103" stroke="#2F6260"/>
+    <path d="M954 219v-12h39v12" fill="#245352"/>
+    <circle cx="1087" cy="212" r="3" fill="#2DD4BF"/>
+    <text x="957" y="256" font-size="22" font-weight="600" fill="#F8FAFC">Client</text>
+    <text x="957" y="281" font-size="13" letter-spacing="1" fill="#2DD4BF">SELECTED</text>
+
+    <rect x="943" y="347" width="160" height="104" rx="3" fill="#161B21" stroke="#5C6976"/>
+    <path d="M943 376H1103" stroke="#454F5B"/>
+    <path d="M954 369v-12h39v12" fill="#343D46"/>
+    <circle cx="1087" cy="362" r="3" fill="#728091"/>
+    <text x="957" y="406" font-size="22" font-weight="600" fill="#CFD9E1">Work</text>
+    <text x="957" y="431" font-size="13" letter-spacing="1" fill="#A7B4C0">SEPARATE</text>
+
+    <text x="65" y="583" fill="#D0D8DF" font-size="19">alpizar.dev/tabrele</text>
+    <text x="1136" y="583" text-anchor="end" fill="#A7B4C0" font-size="17" letter-spacing="1.4">LINUX / WINDOWS</text>
+  </g>
+</svg>

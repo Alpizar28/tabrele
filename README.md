@@ -19,6 +19,8 @@
 
 Open-source browser orchestration for AI agents. Persistent multi-profile connections, intelligent tab reuse, automatic reconnection, and resource management. Built with Rust and MCP. Local-first by design.
 
+[Set up with your coding agent](#copy-into-your-coding-agent) · [Manual quickstart](#manual-quickstart) · [Project site](https://alpizar.dev/tabrele)
+
 <p align="center">
   <img src="assets/demo.gif" alt="TabRele synthetic multi-agent orchestration demo" width="88%" />
 </p>
@@ -47,7 +49,23 @@ TabRele gives AI agents ([OpenCode](https://opencode.ai), Codex, Claude Code, Cu
 
 ---
 
-## Quickstart
+## Copy into your coding agent
+
+Copy the block below into Codex, OpenCode, Claude Code, Cursor, or another local stdio MCP client running on the same desktop as Chrome. Your agent handles the terminal work and checks the result; you choose and pair the Chrome profiles.
+
+```text
+Set up TabRele on this machine and verify it in this coding client. Run the work yourself where you have local terminal access, and pause for the Chrome steps I need to approve.
+
+1. Check the host OS, CPU, desktop Chrome/Chromium, and any existing TabRele installation. Use the official v0.1.0-rc.2 prerelease and its checksum-verifying installer: https://github.com/Alpizar28/tabrele/blob/v0.1.0-rc.2/docs/installation.md. On Linux x86_64, install the pinned Browse v0.4.0 relay as documented (Ubuntu's /usr/bin/browse is not the relay). On Windows x64 or ARM64, use install.ps1 with -InstallBrowse. Reuse a working install; preserve config and state. If the host is unsupported (including macOS), remote-only, or missing prerequisites you cannot install with user permissions, report the blocker. Do not use sudo or administrator privileges.
+
+2. Run tabrele doctor, then guide me through tabrele setup --open-store in an interactive terminal (ask me to run it if your shell cannot interact). Pair only the Chrome profiles I select, using aliases and policies I approve. I will install or approve the Browse extension and complete its pairing in each selected profile. Let the wizard start the user service and link the profiles. Decline its optional MCP registrations; configure this client in the next step. Do not read cookies or credentials, automate extension approval, or change personal tabs.
+
+3. Register the absolute path to tabrele-mcp (tabrele-mcp.exe on Windows) as a local stdio server named tabrele in this client only. Use the client's native MCP setup and preserve existing entries. In OpenCode, the local server belongs directly at mcp.tabrele, with type "local" and a command array. For Codex, Claude Code, or Cursor, tabrele mcp-configure --agent codex|claude|cursor is also available (pass one name, not the whole list); use the active config or the client's native command. For other clients, use their local stdio configuration. If the running session cannot load new tools, ask me to restart it and resume verification.
+
+4. Run tabrele status and tabrele profiles list. In this client, call tabrele_connections, then call tabrele_open with url "https://example.com/", profile set to each approved connected alias whose policy permits navigation, and inspect=true. Check that the returned profile matches and the outline contains "Example Domain". Release only the test tabs with tabrele_release (close=true, no force). Report which profiles passed, which were skipped or blocked, and what remains. A binary check alone does not prove Chrome works.
+```
+
+## Manual quickstart
 
 Install TabRele from precompiled release binaries (no Rust or C compiler required) or build from source, then wire your local Chrome profiles in one pass:
 
@@ -111,7 +129,7 @@ Update safely (`./scripts/update.sh` / `.\scripts\update.ps1`) or uninstall clea
 | **Windows 11 `ARM64`** | **Verified (Experimental RC.2)** | Verified end-to-end on physical Windows 11 ARM64 with real paired Google Chrome 159 + OpenCode v2.4.3 (live navigation, compound `inspect=true`, DOM click, tab reuse, concurrent multi-session isolation, `3/agent` quota recycling, cleanup, and `4.35 s` full daemon restart reconnect; `~8.8–12.6 MiB` RSS). Upstream `anomalyco/browse v0.4.0` (`browse.exe`) runs via Prism x64 emulation. |
 | **Windows 10/11 `x64`** | **Verified in CI (Experimental RC.2)** | Native Windows `x64` clippy, 45 workspace tests, and installer sandbox verified on GitHub Actions `windows-latest` + Prism x64 runtime verification. |
 | **Google Chrome / Chromium + `anomalyco/browse v0.4.0`** | **Supported** | Pinned upstream relay commit `196ff200874e`; Ubuntu's `/usr/bin/browse` (`xdg-open`) is ignored cleanly; Windows uses `@opencode/browse-windows-x64@0.4.0`. |
-| **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Automatic `tabrele mcp-configure` with timestamped `.bak` backups + global `SKILL.md` installation. |
+| **OpenCode / Codex / Claude Code / Cursor** | **Supported** | Use the client's local stdio setup. For RC.2, place the OpenCode entry directly at `mcp.tabrele`; `tabrele mcp-configure` can register Codex, Claude Code, and Cursor with timestamped backups. |
 | **macOS (`arm64` / `x64`)** | **Evaluated — Not yet supported (Issue #13)** | Core crates and Unix socket transport are portable (`@opencode/browse-darwin-*@0.4.0` exists), but `launchd` service management, `/Applications/Google Chrome.app` discovery, `LOCAL_PEERCRED` peer checks, and real macOS verification are still pending. |
 
 ---

@@ -41,7 +41,7 @@ tabrele setup
 3. Lets you select profiles interactively (`1,2,4` or `all`), assign short aliases and natural-language tags, and choose security policies (`allow`, `read-only`, `confirm`, `deny`).
 4. Installs and starts `tabreled` as a per-user background service.
 5. Opens the Chrome Web Store page for any selected profile missing the extension (grouped once, without restarting Chrome or closing tabs), guides one-click pairing on isolated relay `127.0.0.1:19989`, and auto-links connected browser IDs to your aliases.
-6. Optionally registers `tabrele-mcp` in OpenCode, Codex, Claude Code, and Cursor (creating `.bak.<epoch>` backups first) and installs the global Agent Skill.
+6. Optionally registers `tabrele-mcp` in Codex, Claude Code, and Cursor (creating `.bak.<epoch>` backups first) and installs the global Agent Skill. For OpenCode, decline the RC.2 registration prompt and use the [local stdio example](../examples/mcp/opencode.json) with the absolute path to `tabrele-mcp`.
 
 To pair additional profiles later without re-running config creation:
 
